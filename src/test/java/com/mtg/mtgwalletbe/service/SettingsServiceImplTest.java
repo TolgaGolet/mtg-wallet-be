@@ -90,6 +90,17 @@ class SettingsServiceImplTest {
     }
 
     @Test
+    void updateSettings_withoutAnEmail_keepsTheAddress_andNeedsNoPassword() throws Exception {
+        currentUser();
+
+        SettingsDto result = service.updateSettings(settings(null));
+
+        verifyNoInteractions(credentialGuard, emailChangeService);
+        verify(userService).updateProfile("John", "Doe");
+        assertThat(result.getEmail()).isEqualTo("old@email.com");
+    }
+
+    @Test
     void deleteAccount_with2fa_validatesPasswordAndCode() throws Exception {
         WalletUser user = currentUser();
         when(twoFactorService.isRequired(user)).thenReturn(true);

@@ -22,7 +22,6 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.util.List;
-import java.util.Objects;
 
 @Service
 @RequiredArgsConstructor
@@ -48,7 +47,7 @@ public class SettingsServiceImpl implements SettingsService {
     @Transactional(noRollbackFor = CredentialsRejectedException.class)
     public SettingsDto updateSettings(UpdateSettingsRequest request) throws MtgWalletGenericException {
         WalletUser user = userService.getCurrentUserEntity();
-        boolean emailChanged = !Objects.equals(request.getEmail(), user.getEmail());
+        boolean emailChanged = request.getEmail() != null && !request.getEmail().equals(user.getEmail());
         if (emailChanged) { // before any write: a rejection commits (CredentialsRejectedException)
             reauthenticate(user, request.getCurrentPassword(), request.getVerificationCode());
             emailChangeService.request(user, request.getEmail());

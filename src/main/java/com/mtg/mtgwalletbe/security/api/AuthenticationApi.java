@@ -61,14 +61,14 @@ public class AuthenticationApi {
     @PostMapping("/totp/backup-codes")
     public ResponseEntity<BackupCodesResponse> regenerateBackupCodes(
             HttpServletRequest request,
-            @RequestBody @Validated TotpSetupRequest totpRequest) throws MtgWalletGenericException {
+            @RequestBody @Validated TotpReauthenticationRequest totpRequest) throws MtgWalletGenericException {
         return ResponseEntity.ok(authenticationService.regenerateBackupCodes(request, totpRequest));
     }
 
     @PostMapping("/totp/disable")
     public ResponseEntity<Void> disableTotp(HttpServletRequest request,
-                                            @RequestBody @Validated TotpDisableRequest totpDisableRequest) throws MtgWalletGenericException {
-        authenticationService.disableTotp(request, totpDisableRequest);
+                                            @RequestBody @Validated TotpReauthenticationRequest totpRequest) throws MtgWalletGenericException {
+        authenticationService.disableTotp(request, totpRequest);
         return ResponseEntity.ok().build();
     }
 }

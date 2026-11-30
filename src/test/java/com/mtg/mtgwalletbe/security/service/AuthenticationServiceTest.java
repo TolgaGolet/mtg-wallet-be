@@ -11,7 +11,7 @@ import com.mtg.mtgwalletbe.repository.UserTokenRepository;
 import com.mtg.mtgwalletbe.repository.WalletUserRepository;
 import com.mtg.mtgwalletbe.security.api.request.AuthenticationRequest;
 import com.mtg.mtgwalletbe.security.api.request.RegisterRequest;
-import com.mtg.mtgwalletbe.security.api.request.TotpDisableRequest;
+import com.mtg.mtgwalletbe.security.api.request.TotpReauthenticationRequest;
 import com.mtg.mtgwalletbe.security.api.request.TotpVerificationRequest;
 import com.mtg.mtgwalletbe.security.api.response.AuthenticationResponse;
 import io.jsonwebtoken.Claims;
@@ -346,8 +346,8 @@ class AuthenticationServiceTest {
         return TotpSetupRequest.builder().code("123456").password("secret").build();
     }
 
-    private static TotpDisableRequest disableRequest() {
-        return TotpDisableRequest.builder().code("123456").password("secret").build();
+    private static TotpReauthenticationRequest reauthenticationRequest() {
+        return TotpReauthenticationRequest.builder().code("123456").password("secret").build();
     }
 
     @Test
@@ -443,7 +443,7 @@ class AuthenticationServiceTest {
         activeAccessToken();
         user.setTotpEnabled(true);
 
-        service.disableTotp(request, disableRequest());
+        service.disableTotp(request, reauthenticationRequest());
 
         var order = inOrder(credentialGuard, twoFactorService);
         order.verify(credentialGuard).requirePassword(user, "secret");
@@ -457,7 +457,7 @@ class AuthenticationServiceTest {
         user.setTotpEnabled(true);
         doThrow(new CredentialsRejectedException(GenericExceptionMessages.WRONG_PASSWORD)).when(credentialGuard).requirePassword(user, "secret");
 
-        assertThatThrownBy(() -> service.disableTotp(request, disableRequest())).isInstanceOf(CredentialsRejectedException.class);
+        assertThatThrownBy(() -> service.disableTotp(request, reauthenticationRequest())).isInstanceOf(CredentialsRejectedException.class);
         verify(twoFactorService, never()).disable(any());
     }
 
@@ -465,7 +465,7 @@ class AuthenticationServiceTest {
     void backupCodes_whileTotpIsOff_areRefused() {
         activeAccessToken();
 
-        assertThatThrownBy(() -> service.regenerateBackupCodes(request, setupRequest()))
+        assertThatThrownBy(() -> service.regenerateBackupCodes(request, reauthenticationRequest()))
                 .satisfies(e -> assertThat(errorOf(e)).isEqualTo(GenericExceptionMessages.TOTP_NOT_ENABLED));
         verifyNoInteractions(backupCodeService);
     }

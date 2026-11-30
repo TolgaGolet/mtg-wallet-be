@@ -84,7 +84,8 @@ public class AccountRecoveryService {
         audit.success(SecurityEventType.RECOVERY_SCHEDULED, user.getId());
     }
 
-    public void cancelRecovery(String token) throws MtgWalletGenericException {
+    /** @return the username */
+    public String cancelRecovery(String token) throws MtgWalletGenericException {
         WalletUser user = oneTimeTokenService.consume(cancelTokenRepository, token,
                 GenericExceptionMessages.INVALID_RECOVERY_CANCEL_TOKEN, GenericExceptionMessages.EXPIRED_RECOVERY_CANCEL_TOKEN).getUser();
         oneTimeTokenService.deleteAllOf(accountRecoveryTokenRepository, user);
@@ -92,5 +93,6 @@ public class AccountRecoveryService {
         trustedDeviceService.revokeAll(user);
         userService.revokeAllSessions(user.getId()); // the sessions without a device
         audit.success(SecurityEventType.RECOVERY_CANCELLED, user.getId());
+        return user.getUsername();
     }
 }

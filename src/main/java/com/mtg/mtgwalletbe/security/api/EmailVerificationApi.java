@@ -1,6 +1,7 @@
 package com.mtg.mtgwalletbe.security.api;
 
 import com.mtg.mtgwalletbe.exception.MtgWalletGenericException;
+import com.mtg.mtgwalletbe.security.api.response.CancelLinkResponse;
 import com.mtg.mtgwalletbe.security.service.EmailChangeService;
 import com.mtg.mtgwalletbe.security.service.EmailVerificationService;
 import lombok.RequiredArgsConstructor;
@@ -33,8 +34,7 @@ public class EmailVerificationApi {
     }
 
     @PostMapping("/cancel-change/{token}")
-    public ResponseEntity<Void> cancelEmailChange(@PathVariable String token) throws MtgWalletGenericException {
-        emailChangeService.cancel(token);
-        return ResponseEntity.ok().build();
+    public ResponseEntity<CancelLinkResponse> cancelEmailChange(@PathVariable String token) throws MtgWalletGenericException {
+        return ResponseEntity.ok(new CancelLinkResponse(emailChangeService.cancel(token)));
     }
 }

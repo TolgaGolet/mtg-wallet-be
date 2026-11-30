@@ -10,11 +10,12 @@ import lombok.NoArgsConstructor;
 import static com.mtg.mtgwalletbe.entity.WalletUser.PASSWORD_REGULAR_EXPRESSION;
 import static com.mtg.mtgwalletbe.security.service.TotpService.SECOND_FACTOR_REGULAR_EXPRESSION;
 
+/** Password and second factor, for what a session alone must not do with 2FA: turn it off, replace the backup codes. */
 @Data
 @Builder
 @AllArgsConstructor
 @NoArgsConstructor
-public class TotpDisableRequest {
+public class TotpReauthenticationRequest {
     @NotNull
     @Pattern(regexp = SECOND_FACTOR_REGULAR_EXPRESSION)
     private String code;

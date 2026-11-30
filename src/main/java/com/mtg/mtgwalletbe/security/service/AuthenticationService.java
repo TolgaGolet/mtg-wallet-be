@@ -15,7 +15,7 @@ import com.mtg.mtgwalletbe.repository.UserTokenRepository;
 import com.mtg.mtgwalletbe.repository.WalletUserRepository;
 import com.mtg.mtgwalletbe.security.api.request.AuthenticationRequest;
 import com.mtg.mtgwalletbe.security.api.request.RegisterRequest;
-import com.mtg.mtgwalletbe.security.api.request.TotpDisableRequest;
+import com.mtg.mtgwalletbe.security.api.request.TotpReauthenticationRequest;
 import com.mtg.mtgwalletbe.security.api.request.TotpVerificationRequest;
 import com.mtg.mtgwalletbe.security.api.response.AuthenticationResponse;
 import com.mtg.mtgwalletbe.security.api.response.TotpSetupResponse;
@@ -211,13 +211,13 @@ public class AuthenticationService {
         return loggedIn(user, request.getDeviceToken());
     }
 
-    public void disableTotp(HttpServletRequest request, TotpDisableRequest totpRequest) throws MtgWalletGenericException {
+    public void disableTotp(HttpServletRequest request, TotpReauthenticationRequest totpRequest) throws MtgWalletGenericException {
         WalletUser user = reauthenticateWithTotp(request, totpRequest.getPassword(), totpRequest.getCode());
         twoFactorService.disable(user);
     }
 
     /** Replaces the backup codes; users who turned 2FA on before they existed get their first ones here. */
-    public BackupCodesResponse regenerateBackupCodes(HttpServletRequest request, TotpSetupRequest totpRequest) throws MtgWalletGenericException {
+    public BackupCodesResponse regenerateBackupCodes(HttpServletRequest request, TotpReauthenticationRequest totpRequest) throws MtgWalletGenericException {
         WalletUser user = reauthenticateWithTotp(request, totpRequest.getPassword(), totpRequest.getCode());
         audit.success(SecurityEventType.BACKUP_CODES_REGENERATED, user.getId());
         return new BackupCodesResponse(backupCodeService.regenerate(user));

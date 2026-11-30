@@ -4,7 +4,7 @@ import com.mtg.mtgwalletbe.exception.MtgWalletGenericException;
 import com.mtg.mtgwalletbe.exception.enums.GenericExceptionMessages;
 import com.mtg.mtgwalletbe.security.api.request.AuthenticationRequest;
 import com.mtg.mtgwalletbe.security.api.request.RegisterRequest;
-import com.mtg.mtgwalletbe.security.api.request.TotpDisableRequest;
+import com.mtg.mtgwalletbe.security.api.request.TotpReauthenticationRequest;
 import com.mtg.mtgwalletbe.security.api.response.AuthenticationResponse;
 import com.mtg.mtgwalletbe.security.service.AuthenticationService;
 import org.junit.jupiter.api.BeforeEach;
@@ -181,7 +181,7 @@ class AuthenticationApiTest {
         mvc.perform(post("/auth/totp/disable").with(json("{'code':'123456','password':'" + VALID_PASSWORD + "'}")))
                 .andExpect(status().isOk())
                 .andExpect(content().string(""));
-        ArgumentCaptor<TotpDisableRequest> request = ArgumentCaptor.forClass(TotpDisableRequest.class);
+        ArgumentCaptor<TotpReauthenticationRequest> request = ArgumentCaptor.forClass(TotpReauthenticationRequest.class);
         verify(service).disableTotp(any(), request.capture());
         assertThat(request.getValue().getCode()).isEqualTo("123456");
     }

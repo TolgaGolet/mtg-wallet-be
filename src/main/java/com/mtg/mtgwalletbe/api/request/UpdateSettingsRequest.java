@@ -16,7 +16,7 @@ import static com.mtg.mtgwalletbe.entity.WalletUser.*;
 @NoArgsConstructor // Jackson 3 needs it to deserialize request bodies
 @AllArgsConstructor
 public class UpdateSettingsRequest {
-    @NotNull
+    // Null: unchanged. So a page that still shows an old address doesn't ask to change it back
     @Size(min = EMAIL_MIN_LENGTH, max = EMAIL_MAX_LENGTH)
     @Pattern(regexp = EMAIL_REGULAR_EXPRESSION)
     private String email;

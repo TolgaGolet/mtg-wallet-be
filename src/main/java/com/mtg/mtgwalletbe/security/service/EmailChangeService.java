@@ -98,7 +98,8 @@ public class EmailChangeService {
                         """));
     }
 
-    public void cancel(String token) throws MtgWalletGenericException {
+    /** @return the username */
+    public String cancel(String token) throws MtgWalletGenericException {
         EmailChangeCancelToken stored = oneTimeTokenService.consume(cancelTokenRepository, token,
                 GenericExceptionMessages.INVALID_EMAIL_CHANGE_CANCEL_TOKEN, GenericExceptionMessages.EXPIRED_EMAIL_CHANGE_CANCEL_TOKEN);
         WalletUser user = stored.getUser();
@@ -111,5 +112,6 @@ public class EmailChangeService {
         trustedDeviceService.revokeAll(user);
         userService.revokeAllSessions(user.getId()); // the sessions without a device
         audit.success(SecurityEventType.EMAIL_CHANGE_CANCELLED, user.getId());
+        return user.getUsername();
     }
 }

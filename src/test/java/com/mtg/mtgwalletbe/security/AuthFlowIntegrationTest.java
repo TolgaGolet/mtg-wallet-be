@@ -852,6 +852,21 @@ class AuthFlowIntegrationTest {
         rejected(login2fa(twoFactor.backupCodes().get(1)), "INVALID_TOTP_CODE");
     }
 
+    // Regression: the endpoint accepted only 6 digits, although the second factor may be a backup code
+    @Test
+    void backupCode_canRequestNewBackupCodes() throws Exception {
+        TwoFactor twoFactor = enable2fa(newUser());
+        String code = twoFactor.backupCodes().getFirst();
+
+        send(post("/auth/totp/backup-codes"), "{'code':'not-a-code','password':'" + PASSWORD + "'}", twoFactor.bearer()).andExpect(status().isBadRequest());
+        List<String> fresh = JsonPath.read(send(post("/auth/totp/backup-codes"), "{'code':'" + code + "','password':'" + PASSWORD + "'}", twoFactor.bearer())
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString(), "$.backupCodes");
+
+        rejected(login2fa(code), "INVALID_TOTP_CODE");
+        rejected(login2fa(twoFactor.backupCodes().get(1)), "INVALID_TOTP_CODE");
+        login2fa(fresh.getFirst()).andExpect(status().isOk());
+    }
+
     private ResultActions reset(String token, String extra) throws Exception {
         return call("/auth/password-reset/reset/" + token, "{'password':'N3wPass-word'" + extra + "}");
     }
@@ -905,7 +920,8 @@ class AuthFlowIntegrationTest {
     void recovery_isCancelledByTheLink_orByASecondFactor() throws Exception {
         TwoFactor twoFactor = enable2fa(newUser());
         scheduleRecovery();
-        call("/auth/account-recovery/cancel/" + link(email, "cancel-recovery"), "").andExpect(status().isOk());
+        call("/auth/account-recovery/cancel/" + link(email, "cancel-recovery"), "").andExpect(status().isOk())
+                .andExpect(jsonPath("$.username").value(name));
         assertThat(user().getTwoFactorRemovalAt()).isNull();
         assertThat(user().getTotpEnabled()).isTrue();
 
@@ -957,6 +973,21 @@ class AuthFlowIntegrationTest {
         settings(newUser(), email, "").andExpect(status().isOk());
     }
 
+    // Regression: a page opened before the new address was confirmed sent the old one, which counted as a change
+    @Test
+    void nameChange_afterThePendingEmailWasConfirmedElsewhere_needsNoEmailAndNoPassword() throws Exception {
+        String bearer = newUser();
+        String next = "new" + email;
+        requestChange(bearer, next);
+        call("/email-verification/verify/" + link(next, "verify-email"), "").andExpect(status().isOk());
+
+        send(post("/settings/update"), "{'name':'Renamed','surname':'S'}", bearer).andExpect(status().isOk())
+                .andExpect(jsonPath("$.email").value(next)).andExpect(jsonPath("$.name").value("Renamed"));
+
+        assertThat(user().getEmail()).isEqualTo(next);
+        settings(bearer, "not-an-email", "").andExpect(status().isBadRequest());
+    }
+
     @Test
     void emailChange_with2fa_needsASecondFactor() throws Exception {
         TwoFactor twoFactor = enable2fa(newUser());
@@ -970,7 +1001,8 @@ class AuthFlowIntegrationTest {
         String bearer = newUser();
         requestChange(bearer, "new" + email);
         String confirm = link("new" + email, "verify-email");
-        call("/email-verification/cancel-change/" + link(email, "cancel-email-change"), "").andExpect(status().isOk());
+        call("/email-verification/cancel-change/" + link(email, "cancel-email-change"), "").andExpect(status().isOk())
+                .andExpect(jsonPath("$.username").value(name));
 
         rejected(call("/email-verification/verify/" + confirm, ""), "INVALID_EMAIL_VERIFICATION_TOKEN");
         assertThat(user().getEmail()).isEqualTo(email);
