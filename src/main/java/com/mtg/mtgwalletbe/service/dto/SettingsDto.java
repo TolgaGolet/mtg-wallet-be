@@ -10,4 +10,5 @@ public class SettingsDto {
     private String name;
     private String surname;
     private Boolean totpEnabled;
+    private String pendingEmail; // waiting for verification; null when no change is pending
 }

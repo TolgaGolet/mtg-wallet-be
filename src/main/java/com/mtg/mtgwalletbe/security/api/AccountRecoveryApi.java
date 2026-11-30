@@ -29,4 +29,11 @@ public class AccountRecoveryApi {
         accountRecoveryService.recoverAccount(token);
         return ResponseEntity.ok().build();
     }
+
+    @PostMapping("/cancel/{token}")
+    public ResponseEntity<Void> cancelRecovery(
+            @PathVariable String token) throws MtgWalletGenericException {
+        accountRecoveryService.cancelRecovery(token);
+        return ResponseEntity.ok().build();
+    }
 }

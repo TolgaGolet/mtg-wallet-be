@@ -38,7 +38,9 @@ import java.util.Optional;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.*;
 
 // Regression for CQ-06: new transactions only use ACTIVE accounts/payees; updates keep the existing ones usable
@@ -47,6 +49,7 @@ import static org.mockito.Mockito.*;
 class TransactionServiceImplTest {
 
     @Mock private TransactionRepository repository;
+    @Mock private com.mtg.mtgwalletbe.repository.WalletUserRepository walletUserRepository;
     @Mock private TransactionServiceMapper mapper;
     @Mock private PayeeService payeeService;
     @Mock private AccountService accountService;
@@ -70,6 +73,7 @@ class TransactionServiceImplTest {
     @BeforeEach
     void setUp() throws Exception {
         when(userService.getCurrentUserId()).thenReturn(1L);
+        when(walletUserRepository.countTransaction(any(), any(), any(), anyInt())).thenReturn(1);
         when(payeeService.getPayee(anyLong())).thenAnswer(inv -> payee(inv.getArgument(0)));
         when(payeeService.getActivePayee(anyLong())).thenAnswer(inv -> payee(inv.getArgument(0)));
         when(accountService.getAccountById(anyLong())).thenAnswer(inv -> account(inv.getArgument(0)));
@@ -252,7 +256,19 @@ class TransactionServiceImplTest {
         assertThatThrownBy(() -> service.create(request))
                 .extracting(e -> ((MtgWalletGenericException) e).getError())
                 .isEqualTo(GenericExceptionMessages.TARGET_ACCOUNT_ID_SHOULD_BE_EMPTY_FOR_EXPENSES_AND_INCOMES);
-        verifyNoInteractions(repository);
+        verify(repository, never()).save(any());
+    }
+
+    // SEC-18: storage growth was unbounded
+    @Test
+    void create_beyondTheDailyLimit_isRejected_beforeAnyWrite() {
+        when(walletUserRepository.countTransaction(eq(1L), any(), any(), eq(DomainLimits.MAX_TRANSACTIONS_PER_DAY))).thenReturn(0);
+
+        assertThatThrownBy(() -> service.create(createRequest("EXP", null)))
+                .extracting(e -> ((MtgWalletGenericException) e).getError())
+                .isEqualTo(GenericExceptionMessages.TRANSACTIONS_LIMIT_EXCEEDED);
+        verify(repository, never()).save(any());
+        verifyNoInteractions(payeeService);
     }
 
     @Test

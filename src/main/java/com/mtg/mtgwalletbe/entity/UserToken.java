@@ -15,7 +15,8 @@ import lombok.*;
 @AllArgsConstructor
 @Entity
 @Table(indexes = {
-        @Index(columnList = "user_id")
+        @Index(columnList = "user_id"),
+        @Index(columnList = "device_id")
 })
 public class UserToken extends Auditable {
     @Id
@@ -36,6 +37,12 @@ public class UserToken extends Auditable {
     @JsonIgnore
     @ToString.Exclude
     private WalletUser user;
+    // The device this session belongs to. Null: from before sessions had one; those of a user count as one session
+    @ManyToOne(fetch = FetchType.LAZY)
+    @JoinColumn(name = "device_id")
+    @JsonIgnore
+    @ToString.Exclude
+    private TrustedDevice device;
 
     /**
      * Usable for authentication: neither expired nor revoked.

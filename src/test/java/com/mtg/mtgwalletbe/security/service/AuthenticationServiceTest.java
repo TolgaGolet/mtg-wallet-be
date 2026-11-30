@@ -1,5 +1,7 @@
 package com.mtg.mtgwalletbe.security.service;
 
+import com.mtg.mtgwalletbe.security.api.request.TotpSetupRequest;
+import com.mtg.mtgwalletbe.exception.CredentialsRejectedException;
 import com.mtg.mtgwalletbe.entity.UserToken;
 import com.mtg.mtgwalletbe.entity.WalletUser;
 import com.mtg.mtgwalletbe.enums.TokenType;
@@ -26,9 +28,9 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import org.mockito.junit.jupiter.MockitoSettings;
 import org.mockito.quality.Strictness;
 import org.springframework.mock.web.MockHttpServletRequest;
-import org.springframework.security.authentication.AuthenticationManager;
 import org.springframework.security.crypto.password.PasswordEncoder;
 
+import java.util.List;
 import java.util.Optional;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -43,7 +45,13 @@ class AuthenticationServiceTest {
 
     private static final String TOKEN = "header.payload.signature";
 
-    @Mock private AuthenticationManager authenticationManager;
+    @Mock private CredentialGuard credentialGuard;
+    @Mock private EmailChangeService emailChangeService;
+    @Mock private EmailAvailability emailAvailability;
+    @Mock private TwoFactorService twoFactorService;
+    @Mock private BackupCodeService backupCodeService;
+    @Mock private TrustedDeviceService trustedDeviceService;
+    @Mock private com.mtg.mtgwalletbe.security.audit.SecurityAuditService audit;
     @Mock private WalletUserRepository walletUserRepository;
     @Mock private UserTokenRepository userTokenRepository;
     @Mock private JwtService jwtService;
@@ -57,11 +65,17 @@ class AuthenticationServiceTest {
     private final MockHttpServletRequest request = new MockHttpServletRequest();
     private final Claims claims = mock(Claims.class);
     private WalletUser user;
+    private final com.mtg.mtgwalletbe.entity.TrustedDevice device = new com.mtg.mtgwalletbe.entity.TrustedDevice();
 
     @BeforeEach
-    void setUp() {
+    void setUp() throws Exception {
         request.addHeader("Authorization", "Bearer " + TOKEN);
-        user = WalletUser.builder().id(1L).username("alice").build();
+        user = WalletUser.builder().id(1L).username("alice").isEmailVerified(true).build();
+        when(credentialGuard.login("alice", "secret", null)).thenReturn(user);
+        when(credentialGuard.login("alice", "wrong", null)).thenThrow(new CredentialsRejectedException(GenericExceptionMessages.BAD_USERNAME_OR_PASSWORD));
+        when(twoFactorService.isRequired(any())).thenAnswer(inv -> Boolean.TRUE.equals(inv.<WalletUser>getArgument(0).getTotpEnabled()));
+        when(trustedDeviceService.trust(any(), any())).thenReturn(new TrustedDeviceService.Trusted(device, "device-token"));
+        when(userTokenRepository.consume(any())).thenReturn(1);
         when(jwtService.parseClaims(TOKEN)).thenReturn(claims);
         when(claims.getSubject()).thenReturn("alice");
         when(walletUserRepository.findByUsername("alice")).thenReturn(Optional.of(user));
@@ -194,7 +208,7 @@ class AuthenticationServiceTest {
     void login_createsMissingDefaults() throws Exception {
         user.setIsEmailVerified(Boolean.TRUE);
 
-        service.authenticateUser("alice", "secret");
+        service.authenticateUser("alice", "secret", null);
 
         verify(defaultDataService).createDefaultsFor(user);
     }
@@ -203,7 +217,7 @@ class AuthenticationServiceTest {
     void login_withUnverifiedEmail_createsNoDefaults() {
         user.setIsEmailVerified(Boolean.FALSE);
 
-        assertThatThrownBy(() -> service.authenticateUser("alice", "secret")).isInstanceOf(MtgWalletGenericException.class);
+        assertThatThrownBy(() -> service.authenticateUser("alice", "secret", null)).isInstanceOf(MtgWalletGenericException.class);
 
         verifyNoInteractions(defaultDataService);
     }
@@ -218,7 +232,6 @@ class AuthenticationServiceTest {
     @Test
     void register_savesUnverifiedUserWithHashedPassword_andSendsVerification() throws Exception {
         when(walletUserRepository.findByUsername("bob")).thenReturn(Optional.empty());
-        when(walletUserRepository.existsByEmail("bob@example.com")).thenReturn(false);
         when(passwordEncoder.encode("plain-password")).thenReturn("hashed");
         when(walletUserRepository.save(any(WalletUser.class))).thenAnswer(inv -> inv.getArgument(0));
 
@@ -233,8 +246,10 @@ class AuthenticationServiceTest {
         assertThat(newUser.getIsDefaultsCreated()).isFalse();
         verify(emailVerificationService).createVerificationToken(newUser);
         assertThat(response.isEmailVerificationRequired()).isTrue();
-        assertThat(response.getAccessToken()).isEqualTo("new-access");
+        // Regression for SEC-05: registering answered a working access token for an unverified user
+        assertThat(response.getAccessToken()).isNull();
         assertThat(response.getRefreshToken()).isNull();
+        verify(userTokenRepository, never()).save(any());
     }
 
     @Test
@@ -244,14 +259,29 @@ class AuthenticationServiceTest {
         verify(walletUserRepository, never()).save(any());
     }
 
+    // Regression for SEC-08: a taken email answered 409, which told anyone who has an account
     @Test
-    void register_existingEmail_isRejected() {
+    void register_takenEmail_answersLikeAFreeOne_andTellsOnlyTheOwner() throws Exception {
         when(walletUserRepository.findByUsername("bob")).thenReturn(Optional.empty());
-        when(walletUserRepository.existsByEmail("bob@example.com")).thenReturn(true);
+        when(emailAvailability.isTaken("bob@example.com")).thenReturn(true);
 
-        assertThatThrownBy(() -> service.register(registerRequest("bob")))
-                .satisfies(e -> assertThat(errorOf(e)).isEqualTo(GenericExceptionMessages.EMAIL_ALREADY_EXISTS));
+        AuthenticationResponse response = service.register(registerRequest("bob"));
+
+        assertThat(response).isEqualTo(AuthenticationResponse.builder().emailVerificationRequired(true).build());
+        verify(passwordEncoder).encode("plain-password"); // the same work either way
+        verify(emailChangeService).notifyOwnerOfTakenAddress("bob@example.com");
         verify(walletUserRepository, never()).save(any());
+    }
+
+    // Regression for SEC-05: tokens of unverified users kept working
+    @Test
+    void refresh_ofAnUnverifiedUser_isRejected() {
+        when(claims.get(JwtService.TOKEN_TYPE_CLAIM, String.class)).thenReturn(JwtService.REFRESH_TOKEN_TYPE);
+        when(userTokenRepository.findByToken(TOKEN)).thenReturn(Optional.of(storedToken(TokenType.REFRESH, false)));
+        user.setIsEmailVerified(false);
+
+        assertThatThrownBy(() -> service.refreshToken(request))
+                .satisfies(e -> assertThat(errorOf(e)).isEqualTo(GenericExceptionMessages.JWT_NOT_VALID));
     }
 
     // The auditing user name must never belong to a real account, in any letter case
@@ -269,7 +299,6 @@ class AuthenticationServiceTest {
 
     @Test
     void login_badCredentials_mapsToBadUsernameOrPassword() {
-        when(authenticationManager.authenticate(any())).thenThrow(new org.springframework.security.authentication.BadCredentialsException("bad"));
 
         assertThatThrownBy(() -> service.authenticate(AuthenticationRequest.builder().username("alice").password("wrong").build()))
                 .satisfies(e -> assertThat(errorOf(e)).isEqualTo(GenericExceptionMessages.BAD_USERNAME_OR_PASSWORD));
@@ -277,7 +306,7 @@ class AuthenticationServiceTest {
     }
 
     @Test
-    void login_withoutTotp_revokesOldSessions_andIssuesBothTokens() throws Exception {
+    void login_withoutTotp_endsOnlyThisDevicesSession_andIssuesBothTokens() throws Exception {
         user.setIsEmailVerified(Boolean.TRUE);
         user.setTotpEnabled(Boolean.FALSE);
 
@@ -286,10 +315,10 @@ class AuthenticationServiceTest {
         assertThat(response.getAccessToken()).isEqualTo("new-access");
         assertThat(response.getRefreshToken()).isEqualTo("new-refresh");
         assertThat(response.isTotpRequired()).isFalse();
-        var order = inOrder(userService, userTokenRepository);
-        order.verify(userService).revokeAllSessions(1L);
+        var order = inOrder(trustedDeviceService, userTokenRepository);
+        order.verify(trustedDeviceService).endSession(1L, device);
         order.verify(userTokenRepository, times(2)).save(any(UserToken.class));
-        order.verify(userTokenRepository).deleteOlderTokensOfUserByCount(1L, 5);
+        verifyNoInteractions(userService); // other devices stay logged in
     }
 
     @Test
@@ -313,8 +342,16 @@ class AuthenticationServiceTest {
         when(userTokenRepository.findByToken(TOKEN)).thenReturn(Optional.of(storedToken(TokenType.BEARER, false)));
     }
 
+    private static TotpSetupRequest setupRequest() {
+        return TotpSetupRequest.builder().code("123456").password("secret").build();
+    }
+
+    private static TotpDisableRequest disableRequest() {
+        return TotpDisableRequest.builder().code("123456").password("secret").build();
+    }
+
     @Test
-    void totpSetup_storesNewSecretOnTheTokenOwner_andReturnsQrCode() throws Exception {
+    void totpSetup_storesThePendingSecretOnTheTokenOwner_andReturnsQrCode() throws Exception {
         activeAccessToken();
         when(totpService.generateSecret()).thenReturn("SECRET");
         when(totpService.getQrCodeImageUri("SECRET", "alice")).thenReturn("qr-base64");
@@ -323,54 +360,67 @@ class AuthenticationServiceTest {
 
         assertThat(response.getSecret()).isEqualTo("SECRET");
         assertThat(response.getQrCodeImage()).isEqualTo("qr-base64");
-        assertThat(user.getTotpSecret()).isEqualTo("SECRET");
-        verify(walletUserRepository).save(user);
+        assertThat(user.getPendingTotpSecret()).isEqualTo("SECRET");
+        assertThat(user.getTotpSecret()).isNull();
+    }
+
+    // Regression for SEC-04: a session alone replaced the secret of enabled 2FA and locked the owner out
+    @Test
+    void totpSetup_whileEnabled_isRefused_andKeepsTheSecret() {
+        activeAccessToken();
+        user.setTotpEnabled(true);
+        user.setTotpSecret("OLD");
+
+        assertThatThrownBy(() -> service.setupTotp(request))
+                .satisfies(e -> assertThat(errorOf(e)).isEqualTo(GenericExceptionMessages.TOTP_ALREADY_ENABLED));
+        assertThat(user.getTotpSecret()).isEqualTo("OLD");
+        verify(totpService, never()).generateSecret();
     }
 
     @Test
-    void totpEnable_withValidCode_enablesTotp_andIssuesFreshTokens() throws Exception {
+    void totpEnable_checksPasswordAndCode_thenIssuesFreshTokensAndBackupCodes() throws Exception {
         activeAccessToken();
-        user.setTotpSecret("SECRET");
-        when(totpService.verifyCode("123456", "SECRET")).thenReturn(true);
+        when(twoFactorService.enable(user)).thenReturn(List.of("AAAA-BBBB-CCCC"));
 
-        AuthenticationResponse response = service.verifyAndEnableTotp(request, "123456");
+        AuthenticationResponse response = service.verifyAndEnableTotp(request, setupRequest());
 
-        assertThat(user.getTotpEnabled()).isTrue();
+        var order = inOrder(credentialGuard, twoFactorService);
+        order.verify(credentialGuard).requirePassword(user, "secret");
+        order.verify(credentialGuard).requirePendingTotp(user, "123456");
+        order.verify(twoFactorService).enable(user);
         assertThat(response.getAccessToken()).isEqualTo("new-access");
+        assertThat(response.getBackupCodes()).containsExactly("AAAA-BBBB-CCCC");
+        assertThat(response.toString()).doesNotContain("AAAA");
         verify(userService).revokeAllSessions(1L);
     }
 
     @Test
-    void totpEnable_withWrongCode_isRejected_andLeavesTotpOff() {
+    void totpEnable_rejectedCredentials_leaveTotpOff() throws Exception {
         activeAccessToken();
-        user.setTotpSecret("SECRET");
-        user.setTotpEnabled(false);
-        when(totpService.verifyCode("000000", "SECRET")).thenReturn(false);
+        doThrow(new CredentialsRejectedException(GenericExceptionMessages.INVALID_TOTP_CODE)).when(credentialGuard).requirePendingTotp(user, "123456");
 
-        assertThatThrownBy(() -> service.verifyAndEnableTotp(request, "000000"))
-                .satisfies(e -> assertThat(errorOf(e)).isEqualTo(GenericExceptionMessages.INVALID_TOTP_CODE));
-        assertThat(user.getTotpEnabled()).isFalse();
+        assertThatThrownBy(() -> service.verifyAndEnableTotp(request, setupRequest())).isInstanceOf(CredentialsRejectedException.class);
+        verify(twoFactorService, never()).enable(any());
         verify(jwtService, never()).generateToken(any());
     }
 
     @Test
     void totpLogin_withValidCode_issuesTokens() throws Exception {
-        user.setIsEmailVerified(Boolean.TRUE);
-        user.setTotpSecret("SECRET");
-        when(totpService.verifyCode("123456", "SECRET")).thenReturn(true);
+        user.setTotpEnabled(true);
 
+        when(credentialGuard.login("alice", "secret", "device")).thenReturn(user);
         AuthenticationResponse response = service.verifyTotp(TotpVerificationRequest.builder()
-                .username("alice").password("secret").verificationCode("123456").build());
+                .username("alice").password("secret").verificationCode("123456").deviceToken("device").build());
 
+        verify(credentialGuard).requireSecondFactorForLogin(user, "123456", "device");
         assertThat(response.getAccessToken()).isEqualTo("new-access");
         assertThat(response.getRefreshToken()).isEqualTo("new-refresh");
     }
 
     @Test
-    void totpLogin_withWrongCode_isRejected_withoutTokens() {
-        user.setIsEmailVerified(Boolean.TRUE);
-        user.setTotpSecret("SECRET");
-        when(totpService.verifyCode("000000", "SECRET")).thenReturn(false);
+    void totpLogin_withWrongCode_isRejected_withoutTokens() throws Exception {
+        user.setTotpEnabled(true);
+        doThrow(new CredentialsRejectedException(GenericExceptionMessages.INVALID_TOTP_CODE)).when(credentialGuard).requireSecondFactorForLogin(user, "000000", null);
 
         assertThatThrownBy(() -> service.verifyTotp(TotpVerificationRequest.builder()
                 .username("alice").password("secret").verificationCode("000000").build()))
@@ -380,39 +430,44 @@ class AuthenticationServiceTest {
 
     // The password is checked before the code, so a code alone never logs anyone in
     @Test
-    void totpLogin_withWrongPassword_isRejectedBeforeCheckingTheCode() {
-        when(authenticationManager.authenticate(any())).thenThrow(new org.springframework.security.authentication.BadCredentialsException("bad"));
-
+    void totpLogin_withWrongPassword_isRejectedBeforeCheckingTheCode() throws Exception {
         assertThatThrownBy(() -> service.verifyTotp(TotpVerificationRequest.builder()
                 .username("alice").password("wrong").verificationCode("123456").build()))
                 .satisfies(e -> assertThat(errorOf(e)).isEqualTo(GenericExceptionMessages.BAD_USERNAME_OR_PASSWORD));
-        verifyNoInteractions(totpService);
+        verify(credentialGuard, never()).requireSecondFactorForLogin(any(), any(), any());
+    }
+
+    // Regression for SEC-04: disabling asked only for a code
+    @Test
+    void totpDisable_checksPasswordAndCode_thenTurnsItOff() throws Exception {
+        activeAccessToken();
+        user.setTotpEnabled(true);
+
+        service.disableTotp(request, disableRequest());
+
+        var order = inOrder(credentialGuard, twoFactorService);
+        order.verify(credentialGuard).requirePassword(user, "secret");
+        order.verify(credentialGuard).requireSecondFactor(user, "123456");
+        order.verify(twoFactorService).disable(user);
     }
 
     @Test
-    void totpDisable_withValidCode_turnsTotpOff() throws Exception {
+    void totpDisable_withWrongPassword_keepsTotpOn() throws Exception {
         activeAccessToken();
-        user.setTotpSecret("SECRET");
         user.setTotpEnabled(true);
-        when(totpService.verifyCode("123456", "SECRET")).thenReturn(true);
+        doThrow(new CredentialsRejectedException(GenericExceptionMessages.WRONG_PASSWORD)).when(credentialGuard).requirePassword(user, "secret");
 
-        service.disableTotp(request, TotpDisableRequest.builder().code("123456").build());
-
-        assertThat(user.getTotpEnabled()).isFalse();
-        verify(walletUserRepository).save(user);
+        assertThatThrownBy(() -> service.disableTotp(request, disableRequest())).isInstanceOf(CredentialsRejectedException.class);
+        verify(twoFactorService, never()).disable(any());
     }
 
     @Test
-    void totpDisable_withWrongCode_keepsTotpOn() {
+    void backupCodes_whileTotpIsOff_areRefused() {
         activeAccessToken();
-        user.setTotpSecret("SECRET");
-        user.setTotpEnabled(true);
-        when(totpService.verifyCode("000000", "SECRET")).thenReturn(false);
 
-        assertThatThrownBy(() -> service.disableTotp(request, TotpDisableRequest.builder().code("000000").build()))
-                .satisfies(e -> assertThat(errorOf(e)).isEqualTo(GenericExceptionMessages.INVALID_TOTP_CODE));
-        assertThat(user.getTotpEnabled()).isTrue();
-        verify(walletUserRepository, never()).save(any());
+        assertThatThrownBy(() -> service.regenerateBackupCodes(request, setupRequest()))
+                .satisfies(e -> assertThat(errorOf(e)).isEqualTo(GenericExceptionMessages.TOTP_NOT_ENABLED));
+        verifyNoInteractions(backupCodeService);
     }
 
     // --- bearer token edge cases ---

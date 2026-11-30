@@ -1,7 +1,5 @@
 package com.mtg.mtgwalletbe.security.service;
 
-import com.mtg.mtgwalletbe.repository.UserTokenRepository;
-import com.mtg.mtgwalletbe.service.UserService;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import lombok.RequiredArgsConstructor;
@@ -10,27 +8,22 @@ import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.security.web.authentication.logout.LogoutHandler;
 import org.springframework.stereotype.Service;
 
-import static com.mtg.mtgwalletbe.security.SecurityParams.BEARER_PREFIX;
+import static com.mtg.mtgwalletbe.security.SecurityParams.bearerToken;
 import static org.springframework.http.HttpHeaders.AUTHORIZATION;
 
 @Service
 @RequiredArgsConstructor
 public class LogoutService implements LogoutHandler {
-    private final UserTokenRepository userTokenRepository;
-    private final UserService userService;
+    private final TrustedDeviceService trustedDeviceService;
 
     @Override
     public void logout(HttpServletRequest request, HttpServletResponse response, Authentication authentication) {
-        final String authHeader = request.getHeader(AUTHORIZATION);
-        final String jwt;
-        if (authHeader == null || !authHeader.startsWith(BEARER_PREFIX)) {
+        final String jwt = bearerToken(request.getHeader(AUTHORIZATION));
+        if (jwt == null) {
             return;
         }
-        jwt = authHeader.substring(BEARER_PREFIX.length());
-        // Revokes every token of the user, including the refresh token issued alongside this access token
-        userTokenRepository.findByToken(jwt).ifPresent(storedToken -> {
-            userService.revokeAllSessions(storedToken.getUser().getId());
-            SecurityContextHolder.clearContext();
-        });
+        // Ends this session only (access and refresh token); the user's other devices stay logged in
+        trustedDeviceService.logout(jwt);
+        SecurityContextHolder.clearContext();
     }
 }

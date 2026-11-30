@@ -1,38 +1,29 @@
 package com.mtg.mtgwalletbe.security.service;
 
-import com.mtg.mtgwalletbe.entity.UserToken;
-import com.mtg.mtgwalletbe.entity.WalletUser;
-import com.mtg.mtgwalletbe.enums.TokenType;
-import com.mtg.mtgwalletbe.repository.UserTokenRepository;
-import com.mtg.mtgwalletbe.service.UserService;
 import org.junit.jupiter.api.Test;
 import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.mock.web.MockHttpServletResponse;
 
-import java.util.List;
-import java.util.Optional;
-
-import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.*;
 
-// Regression: logout revoked only the access token, leaving the refresh token usable
+// What a logout ends is covered end to end by AuthFlowIntegrationTest
 class LogoutServiceTest {
-
-    private final UserTokenRepository repository = mock(UserTokenRepository.class);
-    private final UserService userService = mock(UserService.class);
-    private final LogoutService logoutService = new LogoutService(repository, userService);
+    private final TrustedDeviceService devices = mock(TrustedDeviceService.class);
+    private final LogoutService logoutService = new LogoutService(devices);
+    private final MockHttpServletRequest request = new MockHttpServletRequest();
 
     @Test
-    void logout_revokesAccessAndRefreshTokensOfTheUser() {
-        WalletUser user = WalletUser.builder().id(1L).build();
-        UserToken access = UserToken.builder().token("access").tokenType(TokenType.BEARER).user(user).build();
-        when(repository.findByToken("access")).thenReturn(Optional.of(access));
-        MockHttpServletRequest request = new MockHttpServletRequest();
+    void logout_endsTheSessionOfTheBearerToken() {
         request.addHeader("Authorization", "Bearer access");
-
         logoutService.logout(request, new MockHttpServletResponse(), null);
+        verify(devices).logout("access");
+    }
 
-        // revokeAllSessions covers the access token and the refresh token issued with it
-        verify(userService).revokeAllSessions(1L);
+    @Test
+    void logout_withoutABearerToken_doesNothing() {
+        logoutService.logout(request, new MockHttpServletResponse(), null);
+        request.addHeader("Authorization", "Basic x");
+        logoutService.logout(request, new MockHttpServletResponse(), null);
+        verifyNoInteractions(devices);
     }
 }

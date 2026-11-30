@@ -1,9 +1,7 @@
 package com.mtg.mtgwalletbe.security.api;
 
-import com.mtg.mtgwalletbe.entity.WalletUser;
 import com.mtg.mtgwalletbe.exception.MtgWalletGenericException;
-import com.mtg.mtgwalletbe.exception.enums.GenericExceptionMessages;
-import com.mtg.mtgwalletbe.repository.WalletUserRepository;
+import com.mtg.mtgwalletbe.security.service.EmailChangeService;
 import com.mtg.mtgwalletbe.security.service.EmailVerificationService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.context.annotation.Profile;
@@ -19,7 +17,7 @@ import org.springframework.web.bind.annotation.RestController;
 @RequiredArgsConstructor
 public class EmailVerificationApi {
     private final EmailVerificationService emailVerificationService;
-    private final WalletUserRepository userRepository;
+    private final EmailChangeService emailChangeService;
 
     @PostMapping("/verify/{token}")
     public ResponseEntity<Void> verifyEmail(@PathVariable String token) throws MtgWalletGenericException {
@@ -27,16 +25,16 @@ public class EmailVerificationApi {
         return ResponseEntity.ok().build();
     }
 
+    /** Always 200, whatever the username's state. */
     @PostMapping("/resend/{username}")
-    public ResponseEntity<Void> resendVerificationEmail(@PathVariable String username) throws MtgWalletGenericException {
-        WalletUser user = userRepository.findByUsername(username)
-                .orElseThrow(() -> new MtgWalletGenericException(GenericExceptionMessages.USER_NOT_FOUND));
+    public ResponseEntity<Void> resendVerificationEmail(@PathVariable String username) {
+        emailVerificationService.resend(username);
+        return ResponseEntity.ok().build();
+    }
 
-        if (Boolean.TRUE.equals(user.getIsEmailVerified())) {
-            throw new MtgWalletGenericException(GenericExceptionMessages.ALREADY_VERIFIED_EMAIL);
-        }
-
-        emailVerificationService.createVerificationToken(user);
+    @PostMapping("/cancel-change/{token}")
+    public ResponseEntity<Void> cancelEmailChange(@PathVariable String token) throws MtgWalletGenericException {
+        emailChangeService.cancel(token);
         return ResponseEntity.ok().build();
     }
 }

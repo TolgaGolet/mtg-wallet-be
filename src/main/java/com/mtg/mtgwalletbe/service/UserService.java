@@ -61,7 +61,8 @@ public interface UserService {
     void changePassword(ChangePasswordRequest request) throws MtgWalletGenericException;
 
     /**
-     * Revokes all access and refresh tokens of the user (password change/reset, login, account deletion).
+     * Revokes all access and refresh tokens of the user, on every device (password change/reset, enabling 2FA, cancel
+     * links, account recovery and deletion). Not for login, refresh or logout: those concern one device only.
      */
     void revokeAllSessions(Long userId);
 
@@ -72,13 +73,9 @@ public interface UserService {
     void replacePassword(WalletUser user, String rawPassword);
 
     /**
-     * Updates name, surname and email of the current user. A new email is marked unverified.
-     *
-     * @return true when the email changed
+     * Updates name and surname of the current user. The email changes only through EmailChangeService.
      */
-    boolean updateProfile(String name, String surname, String email);
+    void updateProfile(String name, String surname);
 
     void anonymizeCurrentUser();
-
-    boolean emailExists(String email);
 }

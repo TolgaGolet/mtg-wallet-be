@@ -1,5 +1,6 @@
 package com.mtg.mtgwalletbe.security.api;
 
+import com.mtg.mtgwalletbe.security.api.response.PasswordResetResponse;
 import com.mtg.mtgwalletbe.exception.MtgWalletGenericException;
 import com.mtg.mtgwalletbe.security.api.request.PasswordResetRequest;
 import com.mtg.mtgwalletbe.security.api.request.ResetPasswordInitRequest;
@@ -24,10 +25,9 @@ public class PasswordResetApi {
     }
 
     @PostMapping("/reset/{token}")
-    public ResponseEntity<Void> resetPassword(
+    public ResponseEntity<PasswordResetResponse> resetPassword(
             @PathVariable String token,
             @RequestBody @Valid PasswordResetRequest request) throws MtgWalletGenericException {
-        passwordResetService.resetPassword(token, request.getPassword());
-        return ResponseEntity.ok().build();
+        return ResponseEntity.ok(passwordResetService.resetPassword(token, request.getPassword(), request.getVerificationCode()));
     }
 }

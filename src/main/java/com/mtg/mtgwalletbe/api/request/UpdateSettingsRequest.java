@@ -1,5 +1,6 @@
 package com.mtg.mtgwalletbe.api.request;
 
+import static com.mtg.mtgwalletbe.security.service.TotpService.SECOND_FACTOR_REGULAR_EXPRESSION;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Size;
@@ -25,4 +26,9 @@ public class UpdateSettingsRequest {
     @NotNull
     @Size(max = SURNAME_MAX_LENGTH)
     private String surname;
+    // Needed only when the email changes: the password, and a second factor when 2FA is on
+    @Pattern(regexp = PASSWORD_REGULAR_EXPRESSION)
+    private String currentPassword;
+    @Pattern(regexp = SECOND_FACTOR_REGULAR_EXPRESSION)
+    private String verificationCode;
 }

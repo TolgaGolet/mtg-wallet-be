@@ -1,5 +1,6 @@
 package com.mtg.mtgwalletbe.aspect;
 
+import com.mtg.mtgwalletbe.repository.SecurityEventRepository;
 import com.mtg.mtgwalletbe.repository.ServiceLogRepository;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -12,23 +13,25 @@ import java.time.Clock;
 import java.time.LocalDateTime;
 
 /**
- * Keeps the ServiceLog table bounded: deletes rows older than mtgWallet.serviceLog.retentionDays (default 180).
+ * Keeps the ServiceLog and SecurityEvent tables bounded: deletes rows older than mtgWallet.serviceLog.retentionDays (default 180).
  */
 @Slf4j
 @Component
 public class ServiceLogCleanupJob {
     private final ServiceLogRepository serviceLogRepository;
+    private final SecurityEventRepository securityEventRepository;
     private final int retentionDays;
     private final Clock clock;
 
     @Autowired
-    public ServiceLogCleanupJob(ServiceLogRepository serviceLogRepository,
+    public ServiceLogCleanupJob(ServiceLogRepository serviceLogRepository, SecurityEventRepository securityEventRepository,
                                 @Value("${mtgWallet.serviceLog.retentionDays:180}") int retentionDays) {
-        this(serviceLogRepository, retentionDays, Clock.systemDefaultZone());
+        this(serviceLogRepository, securityEventRepository, retentionDays, Clock.systemDefaultZone());
     }
 
-    ServiceLogCleanupJob(ServiceLogRepository serviceLogRepository, int retentionDays, Clock clock) {
+    ServiceLogCleanupJob(ServiceLogRepository serviceLogRepository, SecurityEventRepository securityEventRepository, int retentionDays, Clock clock) {
         this.serviceLogRepository = serviceLogRepository;
+        this.securityEventRepository = securityEventRepository;
         this.retentionDays = retentionDays;
         this.clock = clock;
     }
@@ -38,6 +41,7 @@ public class ServiceLogCleanupJob {
     public void purgeOldLogs() {
         LocalDateTime cutoff = LocalDateTime.now(clock).minusDays(retentionDays);
         int deleted = serviceLogRepository.deleteByCreatedDateBefore(cutoff);
-        log.info("ServiceLog cleanup: deleted {} rows older than {} days", deleted, retentionDays);
+        int deletedEvents = securityEventRepository.deleteByCreatedDateBefore(cutoff);
+        log.info("ServiceLog cleanup: deleted {} rows and {} security events older than {} days", deleted, deletedEvents, retentionDays);
     }
 }

@@ -1,12 +1,16 @@
 package com.mtg.mtgwalletbe.service;
 
+import com.mtg.mtgwalletbe.security.service.OneTimeTokenService;
+import com.mtg.mtgwalletbe.security.service.BackupCodeService;
+import com.mtg.mtgwalletbe.security.service.TwoFactorService;
+import com.mtg.mtgwalletbe.security.service.CredentialGuard;
+import com.mtg.mtgwalletbe.security.service.EmailChangeService;
+import com.mtg.mtgwalletbe.exception.CredentialsRejectedException;
 import com.mtg.mtgwalletbe.api.request.DeleteAccountRequest;
 import com.mtg.mtgwalletbe.api.request.UpdateSettingsRequest;
 import com.mtg.mtgwalletbe.entity.WalletUser;
 import com.mtg.mtgwalletbe.exception.MtgWalletGenericException;
 import com.mtg.mtgwalletbe.exception.enums.GenericExceptionMessages;
-import com.mtg.mtgwalletbe.security.service.EmailVerificationService;
-import com.mtg.mtgwalletbe.security.service.TotpService;
 import com.mtg.mtgwalletbe.service.dto.SettingsDto;
 import com.mtg.mtgwalletbe.service.dto.WalletUserBasicDto;
 import org.junit.jupiter.api.Test;
@@ -14,7 +18,6 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
-import org.springframework.security.crypto.password.PasswordEncoder;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -25,61 +28,84 @@ import static org.mockito.Mockito.*;
 class SettingsServiceImplTest {
 
     @Mock private UserService userService;
-    @Mock private EmailVerificationService emailVerificationService;
-    @Mock private PasswordEncoder passwordEncoder;
-    @Mock private TotpService totpService;
+    @Mock private EmailChangeService emailChangeService;
+    @Mock private CredentialGuard credentialGuard;
+    @Mock private TwoFactorService twoFactorService;
+    @Mock private com.mtg.mtgwalletbe.security.service.TrustedDeviceService trustedDeviceService;
+    @Mock private BackupCodeService backupCodeService;
+    @Mock private OneTimeTokenService oneTimeTokenService;
+    @org.mockito.Spy private java.util.List<com.mtg.mtgwalletbe.repository.OneTimeTokenRepository<?>> oneTimeTokenRepositories = new java.util.ArrayList<>();
+    @Mock private com.mtg.mtgwalletbe.security.audit.SecurityAuditService audit;
     @InjectMocks private SettingsServiceImpl service;
 
     private static GenericExceptionMessages errorOf(Throwable e) {
         return ((MtgWalletGenericException) e).getError();
     }
 
-    @Test
-    void updateSettings_withNewEmail_createsVerificationToken() throws Exception {
-        WalletUser user = WalletUser.builder().email("old@email.com").name("John").surname("Doe").totpEnabled(false).build();
+    private WalletUser currentUser() {
+        WalletUser user = WalletUser.builder().id(1L).email("old@email.com").name("John").surname("Doe").build();
         when(userService.getCurrentUserEntity()).thenReturn(user);
-        when(userService.emailExists("new@email.com")).thenReturn(false);
-        // the real UserService applies the change to the managed user; mimic it
-        when(userService.updateProfile("John", "Doe", "new@email.com")).thenAnswer(inv -> {
-            user.setEmail("new@email.com");
-            return true;
-        });
+        return user;
+    }
 
-        SettingsDto result = service.updateSettings(UpdateSettingsRequest.builder().email("new@email.com").name("John").surname("Doe").build());
+    private static UpdateSettingsRequest settings(String email) {
+        return UpdateSettingsRequest.builder().email(email).name("John").surname("Doe").currentPassword("pw").verificationCode("123456").build();
+    }
 
-        verify(emailVerificationService).createVerificationToken(user);
-        assertThat(result.getEmail()).isEqualTo("new@email.com");
+    // Regression for SEC-01: the email changed with nothing but a session
+    @Test
+    void updateSettings_withNewEmail_reauthenticates_beforeRequestingTheChange() throws Exception {
+        WalletUser user = currentUser();
+        when(twoFactorService.isRequired(user)).thenReturn(true);
+
+        SettingsDto result = service.updateSettings(settings("new@email.com"));
+
+        var order = inOrder(credentialGuard, emailChangeService, userService);
+        order.verify(credentialGuard).requirePassword(user, "pw");
+        order.verify(credentialGuard).requireSecondFactor(user, "123456");
+        order.verify(emailChangeService).request(user, "new@email.com");
+        order.verify(userService).updateProfile("John", "Doe");
+        assertThat(result.getEmail()).isEqualTo("old@email.com");
     }
 
     @Test
-    void updateSettings_withEmailOfAnotherAccount_isRejected() {
-        WalletUser user = WalletUser.builder().email("old@email.com").build();
-        when(userService.getCurrentUserEntity()).thenReturn(user);
-        when(userService.emailExists("taken@email.com")).thenReturn(true);
+    void updateSettings_withWrongPassword_changesNothing() throws Exception {
+        WalletUser user = currentUser();
+        doThrow(new CredentialsRejectedException(GenericExceptionMessages.WRONG_PASSWORD)).when(credentialGuard).requirePassword(user, "pw");
 
-        assertThatThrownBy(() -> service.updateSettings(UpdateSettingsRequest.builder().email("taken@email.com").name("John").surname("Doe").build()))
-                .satisfies(e -> assertThat(errorOf(e)).isEqualTo(GenericExceptionMessages.EMAIL_ALREADY_EXISTS));
-        verify(userService, never()).updateProfile(any(), any(), any());
-        verifyNoInteractions(emailVerificationService);
+        assertThatThrownBy(() -> service.updateSettings(settings("new@email.com")))
+                .satisfies(e -> assertThat(errorOf(e)).isEqualTo(GenericExceptionMessages.WRONG_PASSWORD));
+        verifyNoInteractions(emailChangeService);
+        verify(userService, never()).updateProfile(any(), any());
     }
 
     @Test
-    void deleteAccount_withTotpEnabled_validatesPasswordAndCode() throws Exception {
-        WalletUser user = WalletUser.builder().password("hashedPassword").totpEnabled(true).totpSecret("secret").build();
-        when(userService.getCurrentUserEntity()).thenReturn(user);
-        when(passwordEncoder.matches("password", "hashedPassword")).thenReturn(true);
-        when(totpService.verifyCode("123456", "secret")).thenReturn(true);
+    void updateSettings_withoutEmailChange_needsNoPassword() throws Exception {
+        currentUser();
+
+        service.updateSettings(settings("old@email.com"));
+
+        verifyNoInteractions(credentialGuard, emailChangeService);
+        verify(userService).updateProfile("John", "Doe");
+    }
+
+    @Test
+    void deleteAccount_with2fa_validatesPasswordAndCode() throws Exception {
+        WalletUser user = currentUser();
+        when(twoFactorService.isRequired(user)).thenReturn(true);
 
         service.deleteAccount(DeleteAccountRequest.builder().password("password").verificationCode("123456").build());
 
+        verify(credentialGuard).requirePassword(user, "password");
+        verify(credentialGuard).requireSecondFactor(user, "123456");
+        verify(backupCodeService).deleteAll(user);
         verify(userService).anonymizeCurrentUser();
     }
 
     @Test
-    void deleteAccount_withWrongPassword_isRejectedAndKeepsTheAccount() {
-        WalletUser user = WalletUser.builder().password("hashedPassword").totpEnabled(false).build();
-        when(userService.getCurrentUserEntity()).thenReturn(user);
-        when(passwordEncoder.matches("wrong", "hashedPassword")).thenReturn(false);
+    void deleteAccount_withWrongPassword_isRejectedAndKeepsTheAccount() throws Exception {
+        WalletUser user = currentUser();
+        doThrow(new CredentialsRejectedException(GenericExceptionMessages.WRONG_PASSWORD)).when(credentialGuard).requirePassword(user, "wrong");
 
         assertThatThrownBy(() -> service.deleteAccount(DeleteAccountRequest.builder().password("wrong").build()))
                 .satisfies(e -> assertThat(errorOf(e)).isEqualTo(GenericExceptionMessages.WRONG_PASSWORD));
@@ -87,10 +113,10 @@ class SettingsServiceImplTest {
     }
 
     @Test
-    void deleteAccount_withTotpEnabledAndNoCode_isRejected() {
-        WalletUser user = WalletUser.builder().password("hashedPassword").totpEnabled(true).totpSecret("secret").build();
-        when(userService.getCurrentUserEntity()).thenReturn(user);
-        when(passwordEncoder.matches("password", "hashedPassword")).thenReturn(true);
+    void deleteAccount_with2faAndWrongCode_isRejected() throws Exception {
+        WalletUser user = currentUser();
+        when(twoFactorService.isRequired(user)).thenReturn(true);
+        doThrow(new CredentialsRejectedException(GenericExceptionMessages.INVALID_TOTP_CODE)).when(credentialGuard).requireSecondFactor(user, null);
 
         assertThatThrownBy(() -> service.deleteAccount(DeleteAccountRequest.builder().password("password").build()))
                 .satisfies(e -> assertThat(errorOf(e)).isEqualTo(GenericExceptionMessages.INVALID_TOTP_CODE));
