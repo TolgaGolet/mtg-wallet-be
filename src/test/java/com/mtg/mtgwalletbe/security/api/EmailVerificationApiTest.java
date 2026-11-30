@@ -1,52 +1,30 @@
 package com.mtg.mtgwalletbe.security.api;
 
-import com.mtg.mtgwalletbe.entity.WalletUser;
-import com.mtg.mtgwalletbe.exception.MtgWalletGenericException;
-import com.mtg.mtgwalletbe.exception.enums.GenericExceptionMessages;
-import com.mtg.mtgwalletbe.repository.WalletUserRepository;
+import com.mtg.mtgwalletbe.security.service.EmailChangeService;
 import com.mtg.mtgwalletbe.security.service.EmailVerificationService;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.extension.ExtendWith;
-import org.mockito.InjectMocks;
-import org.mockito.Mock;
-import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.test.web.servlet.MockMvc;
 
-import java.util.Optional;
+import static com.mtg.mtgwalletbe.WebLayerTestSupport.mvcFor;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
-import static org.assertj.core.api.Assertions.assertThatThrownBy;
-import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.Mockito.*;
-
-@ExtendWith(MockitoExtension.class)
 class EmailVerificationApiTest {
-    @Mock
-    private EmailVerificationService emailVerificationService;
-    @Mock
-    private WalletUserRepository userRepository;
-    @InjectMocks
-    private EmailVerificationApi emailVerificationApi;
+    private final EmailVerificationService verification = mock(EmailVerificationService.class);
+    private final EmailChangeService change = mock(EmailChangeService.class);
+    private final MockMvc mvc = mvcFor(new EmailVerificationApi(verification, change));
 
-    // Regression: this used to throw UsernameNotFoundException, which the handler answers as 404 USER_NOT_FOUND
     @Test
-    void resend_forAlreadyVerifiedEmail_throwsAlreadyVerified() {
-        WalletUser user = new WalletUser();
-        user.setIsEmailVerified(true);
-        when(userRepository.findByUsername("alice")).thenReturn(Optional.of(user));
-
-        assertThatThrownBy(() -> emailVerificationApi.resendVerificationEmail("alice"))
-                .isInstanceOfSatisfying(MtgWalletGenericException.class,
-                        ex -> org.assertj.core.api.Assertions.assertThat(ex.getError())
-                                .isEqualTo(GenericExceptionMessages.ALREADY_VERIFIED_EMAIL));
-        verify(emailVerificationService, never()).createVerificationToken(any());
+    void resend_passesTheUsername() throws Exception {
+        mvc.perform(post("/email-verification/resend/alice")).andExpect(status().isOk());
+        verify(verification).resend("alice");
     }
 
     @Test
-    void resend_forUnknownUser_throwsUserNotFound() {
-        when(userRepository.findByUsername("ghost")).thenReturn(Optional.empty());
-
-        assertThatThrownBy(() -> emailVerificationApi.resendVerificationEmail("ghost"))
-                .isInstanceOfSatisfying(MtgWalletGenericException.class,
-                        ex -> org.assertj.core.api.Assertions.assertThat(ex.getError())
-                                .isEqualTo(GenericExceptionMessages.USER_NOT_FOUND));
+    void cancelChange_passesTheToken() throws Exception {
+        mvc.perform(post("/email-verification/cancel-change/tok")).andExpect(status().isOk());
+        verify(change).cancel("tok");
     }
 }

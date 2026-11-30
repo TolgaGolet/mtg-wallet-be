@@ -1,5 +1,6 @@
 package com.mtg.mtgwalletbe.security.filter;
 
+import com.mtg.mtgwalletbe.entity.WalletUser;
 import com.mtg.mtgwalletbe.enums.TokenType;
 import com.mtg.mtgwalletbe.repository.UserTokenRepository;
 import com.mtg.mtgwalletbe.security.service.JwtService;
@@ -11,7 +12,6 @@ import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import lombok.RequiredArgsConstructor;
 import org.springframework.context.annotation.Profile;
-import org.springframework.http.server.PathContainer;
 import org.springframework.lang.NonNull;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.context.SecurityContextHolder;
@@ -21,15 +21,11 @@ import org.springframework.security.core.userdetails.UserDetailsService;
 import org.springframework.security.web.authentication.WebAuthenticationDetailsSource;
 import org.springframework.stereotype.Component;
 import org.springframework.web.filter.OncePerRequestFilter;
-import org.springframework.web.util.pattern.PathPattern;
-import org.springframework.web.util.pattern.PathPatternParser;
 
 import java.io.IOException;
-import java.util.Arrays;
-import java.util.List;
 
 import static com.mtg.mtgwalletbe.security.SecurityParams.AUTH_WHITELIST;
-import static com.mtg.mtgwalletbe.security.SecurityParams.BEARER_PREFIX;
+import static com.mtg.mtgwalletbe.security.SecurityParams.bearerToken;
 import static org.springframework.http.HttpHeaders.AUTHORIZATION;
 
 @Profile("!disabled-security")
@@ -37,17 +33,14 @@ import static org.springframework.http.HttpHeaders.AUTHORIZATION;
 @RequiredArgsConstructor
 public class JwtAuthenticationFilter extends OncePerRequestFilter {
     // Same pattern semantics as Spring Security's matchers, so entries like /auth/totp/* match here too
-    private static final List<PathPattern> WHITELIST_PATTERNS = Arrays.stream(AUTH_WHITELIST)
-            .map(PathPatternParser.defaultInstance::parse)
-            .toList();
+    private static final PathPatterns WHITELIST_PATTERNS = PathPatterns.of(AUTH_WHITELIST);
 
     private final JwtService jwtService;
     private final UserDetailsService userDetailsService;
     private final UserTokenRepository userTokenRepository;
 
     static boolean isWhitelisted(String servletPath) {
-        PathContainer path = PathContainer.parsePath(servletPath);
-        return WHITELIST_PATTERNS.stream().anyMatch(pattern -> pattern.matches(path));
+        return WHITELIST_PATTERNS.matches(servletPath);
     }
 
     @Override
@@ -56,12 +49,11 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
             filterChain.doFilter(request, response);
             return;
         }
-        final String authHeader = request.getHeader(AUTHORIZATION);
-        if (authHeader == null || !authHeader.startsWith(BEARER_PREFIX)) {
+        final String jwt = bearerToken(request.getHeader(AUTHORIZATION));
+        if (jwt == null) {
             filterChain.doFilter(request, response);
             return;
         }
-        final String jwt = authHeader.substring(BEARER_PREFIX.length());
         final Claims claims;
         try {
             claims = jwtService.parseClaims(jwt); // parsed once, reused below
@@ -84,7 +76,9 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
             var isTokenValid = userTokenRepository.findByToken(jwt)
                     .map(t -> t.isActiveAs(TokenType.BEARER)) // refresh tokens are stored too, but aren't access tokens
                     .orElse(false);
-            if (jwtService.isTokenValid(claims, userDetails) && isTokenValid) {
+            // Unverified users have no session
+            boolean isVerified = userDetails instanceof WalletUser user && user.hasVerifiedEmail();
+            if (jwtService.isTokenValid(claims, userDetails) && isTokenValid && isVerified) {
                 UsernamePasswordAuthenticationToken authToken = new UsernamePasswordAuthenticationToken(
                         userDetails,
                         null,

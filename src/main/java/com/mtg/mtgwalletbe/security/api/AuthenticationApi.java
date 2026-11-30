@@ -1,5 +1,6 @@
 package com.mtg.mtgwalletbe.security.api;
 
+import com.mtg.mtgwalletbe.security.api.response.BackupCodesResponse;
 import com.mtg.mtgwalletbe.exception.MtgWalletGenericException;
 import com.mtg.mtgwalletbe.security.api.request.*;
 import com.mtg.mtgwalletbe.security.api.response.AuthenticationResponse;
@@ -48,7 +49,7 @@ public class AuthenticationApi {
     public ResponseEntity<AuthenticationResponse> verifyAndEnableTotp(
             HttpServletRequest request,
             @RequestBody @Validated TotpSetupRequest totpRequest) throws MtgWalletGenericException {
-        return ResponseEntity.ok(authenticationService.verifyAndEnableTotp(request, totpRequest.getCode()));
+        return ResponseEntity.ok(authenticationService.verifyAndEnableTotp(request, totpRequest));
     }
 
     @PostMapping("/totp/verify")
@@ -57,10 +58,17 @@ public class AuthenticationApi {
         return ResponseEntity.ok(authenticationService.verifyTotp(request));
     }
 
+    @PostMapping("/totp/backup-codes")
+    public ResponseEntity<BackupCodesResponse> regenerateBackupCodes(
+            HttpServletRequest request,
+            @RequestBody @Validated TotpReauthenticationRequest totpRequest) throws MtgWalletGenericException {
+        return ResponseEntity.ok(authenticationService.regenerateBackupCodes(request, totpRequest));
+    }
+
     @PostMapping("/totp/disable")
     public ResponseEntity<Void> disableTotp(HttpServletRequest request,
-                                            @RequestBody @Validated TotpDisableRequest totpDisableRequest) throws MtgWalletGenericException {
-        authenticationService.disableTotp(request, totpDisableRequest);
+                                            @RequestBody @Validated TotpReauthenticationRequest totpRequest) throws MtgWalletGenericException {
+        authenticationService.disableTotp(request, totpRequest);
         return ResponseEntity.ok().build();
     }
 }

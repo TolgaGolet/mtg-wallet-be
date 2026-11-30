@@ -5,11 +5,8 @@ import com.mtg.mtgwalletbe.repository.WalletUserRepository;
 import lombok.RequiredArgsConstructor;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
-import org.springframework.security.authentication.AuthenticationManager;
-import org.springframework.security.config.annotation.authentication.configuration.AuthenticationConfiguration;
 import org.springframework.security.core.userdetails.UserDetailsService;
 import org.springframework.security.core.userdetails.UsernameNotFoundException;
-import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 import org.springframework.security.crypto.password.PasswordEncoder;
 
 @Configuration
@@ -17,8 +14,7 @@ import org.springframework.security.crypto.password.PasswordEncoder;
 public class ApplicationConfig {
     private final WalletUserRepository walletUserRepository;
 
-    // No AuthenticationProvider bean: Spring Security builds the DaoAuthenticationProvider from these
-    // UserDetailsService and PasswordEncoder beans (declaring both triggered a startup warning)
+    // No AuthenticationManager or AuthenticationProvider bean: passwords are checked only by CredentialGuard
     @Bean
     public UserDetailsService userDetailsService() {
         return username -> walletUserRepository.findByUsername(username)
@@ -26,12 +22,7 @@ public class ApplicationConfig {
     }
 
     @Bean
-    public AuthenticationManager authenticationManager(AuthenticationConfiguration config) throws Exception {
-        return config.getAuthenticationManager();
-    }
-
-    @Bean
     public PasswordEncoder passwordEncoder() {
-        return new BCryptPasswordEncoder();
+        return new NfcPasswordEncoder();
     }
 }

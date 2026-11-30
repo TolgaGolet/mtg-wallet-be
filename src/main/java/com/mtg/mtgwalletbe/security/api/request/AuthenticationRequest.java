@@ -1,5 +1,7 @@
 package com.mtg.mtgwalletbe.security.api.request;
 
+import lombok.ToString;
+import com.mtg.mtgwalletbe.security.service.TrustedDeviceService;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Size;
@@ -22,4 +24,7 @@ public class AuthenticationRequest {
     @NotNull
     @Pattern(regexp = PASSWORD_REGULAR_EXPRESSION)
     private String password;
+    @Size(max = TrustedDeviceService.TOKEN_LENGTH)
+    @ToString.Exclude
+    private String deviceToken; // from an earlier login in this browser, see TrustedDevice
 }

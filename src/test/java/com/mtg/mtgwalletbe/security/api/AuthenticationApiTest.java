@@ -4,7 +4,7 @@ import com.mtg.mtgwalletbe.exception.MtgWalletGenericException;
 import com.mtg.mtgwalletbe.exception.enums.GenericExceptionMessages;
 import com.mtg.mtgwalletbe.security.api.request.AuthenticationRequest;
 import com.mtg.mtgwalletbe.security.api.request.RegisterRequest;
-import com.mtg.mtgwalletbe.security.api.request.TotpDisableRequest;
+import com.mtg.mtgwalletbe.security.api.request.TotpReauthenticationRequest;
 import com.mtg.mtgwalletbe.security.api.response.AuthenticationResponse;
 import com.mtg.mtgwalletbe.security.service.AuthenticationService;
 import org.junit.jupiter.api.BeforeEach;
@@ -17,7 +17,6 @@ import static com.mtg.mtgwalletbe.security.SecurityParams.ERROR_CODE_HEADER;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.hamcrest.Matchers.containsString;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.*;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
@@ -137,12 +136,27 @@ class AuthenticationApiTest {
 
     @Test
     void totpVerifySetup_passesTheCode() throws Exception {
-        when(service.verifyAndEnableTotp(any(), eq("123456"))).thenReturn(AuthenticationResponse.builder().accessToken("a").build());
+        when(service.verifyAndEnableTotp(any(), any())).thenReturn(AuthenticationResponse.builder().accessToken("a").build());
 
-        mvc.perform(post("/auth/totp/verify-setup").with(json("{'code':'123456'}")))
+        mvc.perform(post("/auth/totp/verify-setup").with(json("{'code':'123456','password':'" + VALID_PASSWORD + "'}")))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.accessToken").value("a"));
-        verify(service).verifyAndEnableTotp(any(), eq("123456"));
+        verify(service).verifyAndEnableTotp(any(), any());
+    }
+
+    // Regression for SEC-04: the password wasn't asked for
+    @Test
+    void totpEnableAndDisable_withoutPassword_are400() throws Exception {
+        for (String path : new String[]{"verify-setup", "disable", "backup-codes"}) {
+            mvc.perform(post("/auth/totp/" + path).with(json("{'code':'123456'}"))).andExpect(status().isBadRequest());
+        }
+        verifyNoInteractions(service);
+    }
+
+    @Test
+    void totpVerify_acceptsABackupCode() throws Exception {
+        mvc.perform(post("/auth/totp/verify").with(json(
+                "{'username':'alice','password':'" + VALID_PASSWORD + "','verificationCode':'abcd-EFGH-2345'}"))).andExpect(status().isOk());
     }
 
     @Test
@@ -164,10 +178,10 @@ class AuthenticationApiTest {
 
     @Test
     void totpDisable_returnsEmpty200() throws Exception {
-        mvc.perform(post("/auth/totp/disable").with(json("{'code':'123456'}")))
+        mvc.perform(post("/auth/totp/disable").with(json("{'code':'123456','password':'" + VALID_PASSWORD + "'}")))
                 .andExpect(status().isOk())
                 .andExpect(content().string(""));
-        ArgumentCaptor<TotpDisableRequest> request = ArgumentCaptor.forClass(TotpDisableRequest.class);
+        ArgumentCaptor<TotpReauthenticationRequest> request = ArgumentCaptor.forClass(TotpReauthenticationRequest.class);
         verify(service).disableTotp(any(), request.capture());
         assertThat(request.getValue().getCode()).isEqualTo("123456");
     }

@@ -11,6 +11,8 @@ public final class DomainLimits {
     public static final int MAX_ACCOUNTS = 40;
     public static final int MAX_CATEGORIES = 200;
     public static final int MAX_PAYEES = 200;
+    /** Created within 24 hours of the first one, deleted ones included: generous for a person, a brake for a script. */
+    public static final int MAX_TRANSACTIONS_PER_DAY = 500;
 
     private DomainLimits() {
     }

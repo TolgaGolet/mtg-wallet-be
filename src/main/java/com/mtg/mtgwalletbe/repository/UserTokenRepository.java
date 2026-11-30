@@ -1,5 +1,6 @@
 package com.mtg.mtgwalletbe.repository;
 
+import org.springframework.data.repository.query.Param;
 import com.mtg.mtgwalletbe.entity.UserToken;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Modifying;
@@ -13,20 +14,22 @@ public interface UserTokenRepository extends JpaRepository<UserToken, Long> {
     // Tokens not yet both expired and revoked, i.e. the ones a "revoke all" still has to mark
     List<UserToken> findAllNotFullyRevokedTokensByUserId(Long id);
 
-    @Modifying
-    @Query(value = """
-            DELETE FROM user_token ut
-              WHERE ut.user_id = :userId
-              AND (SELECT COUNT(*) FROM user_token ut2 WHERE ut2.user_id = :userId) > :count
-              AND ut.id IN (
-                  SELECT ut2.id
-                  FROM user_token ut2
-                  WHERE ut2.user_id = :userId
-                  ORDER BY ut2.created_date
-                  LIMIT (SELECT COUNT(*) - :count FROM user_token ut3 WHERE ut3.user_id = :userId)
-              );
-            """, nativeQuery = true)
-    void deleteOlderTokensOfUserByCount(Long userId, Integer count);
+    /** Uses a token up. @return 0 when it was used or revoked meanwhile, so only one of two parallel uses succeeds */
+    @Modifying(flushAutomatically = true)
+    @Query("delete from UserToken t where t.id = :id and t.revoked = false and t.expired = false")
+    int consume(@Param("id") Long id);
+
+    @Modifying(flushAutomatically = true)
+    @Query("delete from UserToken t where t.user.id = :userId and t.device.id = :deviceId")
+    void deleteByDevice(@Param("userId") Long userId, @Param("deviceId") Long deviceId);
+
+    @Modifying(flushAutomatically = true)
+    @Query("delete from UserToken t where t.user.id = :userId and t.device is null")
+    void deleteWithoutDevice(@Param("userId") Long userId);
+
+    @Modifying(flushAutomatically = true)
+    @Query("delete from UserToken t where t.user.id = :userId and (t.revoked = true or t.expired = true)")
+    void deleteInactive(@Param("userId") Long userId);
 
     Optional<UserToken> findByToken(String token);
 }

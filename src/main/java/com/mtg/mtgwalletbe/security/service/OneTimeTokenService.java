@@ -31,11 +31,7 @@ public class OneTimeTokenService {
      * Replaces any token the user already has with a new random one valid for ttl; returns the token value.
      */
     public <T extends OneTimeToken> String issue(OneTimeTokenRepository<T> repository, Supplier<T> factory, WalletUser user, Duration ttl) {
-        List<T> existing = repository.findAllByUser(user);
-        if (!existing.isEmpty()) {
-            repository.deleteAll(existing);
-            repository.flush(); // the user_id column is unique: delete before inserting the new row
-        }
+        deleteAllOf(repository, user);
         T token = factory.get();
         token.setToken(UUID.randomUUID().toString());
         token.setUser(user);
@@ -50,12 +46,29 @@ public class OneTimeTokenService {
      */
     public <T extends OneTimeToken> T consume(OneTimeTokenRepository<T> repository, String token,
                                               GenericExceptionMessages invalid, GenericExceptionMessages expired) throws MtgWalletGenericException {
+        T stored = peek(repository, token, invalid, expired);
+        repository.delete(stored);
+        return stored;
+    }
+
+    /**
+     * The same checks without using the token up, for flows that must check something else (a second factor) first.
+     */
+    public <T extends OneTimeToken> T peek(OneTimeTokenRepository<T> repository, String token,
+                                           GenericExceptionMessages invalid, GenericExceptionMessages expired) throws MtgWalletGenericException {
         T stored = repository.findByToken(token).orElseThrow(() -> new MtgWalletGenericException(invalid));
         if (stored.isExpired()) {
             throw new MtgWalletGenericException(expired);
         }
-        repository.delete(stored);
         return stored;
+    }
+
+    public <T extends OneTimeToken> void deleteAllOf(OneTimeTokenRepository<T> repository, WalletUser user) {
+        List<T> existing = repository.findAllByUser(user);
+        if (!existing.isEmpty()) {
+            repository.deleteAll(existing);
+            repository.flush(); // the user_id column is unique: delete before a new row is inserted
+        }
     }
 
     /**

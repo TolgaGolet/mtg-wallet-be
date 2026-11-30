@@ -46,6 +46,9 @@ class UserServiceImplTest {
     @Mock private RoleRepository roleRepository;
     @Mock private PasswordEncoder passwordEncoder;
     @Mock private UserTokenRepository userTokenRepository;
+    @Mock private com.mtg.mtgwalletbe.security.service.CredentialGuard credentialGuard;
+    @Mock private com.mtg.mtgwalletbe.security.service.EmailedLinkService emailedLinkService;
+    @Mock private com.mtg.mtgwalletbe.security.audit.SecurityAuditService audit;
     @InjectMocks private UserServiceImpl service;
 
     private WalletUser principal;
@@ -149,8 +152,8 @@ class UserServiceImplTest {
     }
 
     @Test
-    void changePassword_wrongCurrentPassword_isRejected() {
-        when(passwordEncoder.matches("wrong", "hash")).thenReturn(false);
+    void changePassword_wrongCurrentPassword_isRejected() throws Exception {
+        doThrow(new com.mtg.mtgwalletbe.exception.CredentialsRejectedException(GenericExceptionMessages.WRONG_PASSWORD)).when(credentialGuard).requirePassword(managed, "wrong");
         ChangePasswordRequest request = ChangePasswordRequest.builder().currentPassword("wrong").newPassword("New1!pass").confirmPassword("New1!pass").build();
 
         assertThatThrownBy(() -> service.changePassword(request))
@@ -161,7 +164,6 @@ class UserServiceImplTest {
 
     @Test
     void changePassword_ok_updatesHash() throws Exception {
-        when(passwordEncoder.matches("current", "hash")).thenReturn(true);
         when(passwordEncoder.encode(anyString())).thenReturn("new-hash");
         ChangePasswordRequest request = ChangePasswordRequest.builder().currentPassword("current").newPassword("New1!pass").confirmPassword("New1!pass").build();
 
@@ -173,7 +175,6 @@ class UserServiceImplTest {
     // Regression for F9: a password change left every existing session valid
     @Test
     void changePassword_revokesAllSessions() throws Exception {
-        when(passwordEncoder.matches("current", "hash")).thenReturn(true);
         when(passwordEncoder.encode(anyString())).thenReturn("newHash");
         UserToken access = UserToken.builder().token("a").build();
         UserToken refresh = UserToken.builder().token("r").build();
@@ -185,37 +186,32 @@ class UserServiceImplTest {
     }
 
     @Test
-    void changePassword_rejected_keepsSessions() {
-        when(passwordEncoder.matches("wrong", "hash")).thenReturn(false);
+    void changePassword_rejected_keepsSessions() throws Exception {
+        doThrow(new com.mtg.mtgwalletbe.exception.CredentialsRejectedException(GenericExceptionMessages.WRONG_PASSWORD)).when(credentialGuard).requirePassword(managed, "wrong");
 
         assertThatThrownBy(() -> service.changePassword(ChangePasswordRequest.builder().currentPassword("wrong").newPassword("New1!pass").confirmPassword("New1!pass").build()))
                 .isInstanceOf(MtgWalletGenericException.class);
         verify(userTokenRepository, never()).findAllNotFullyRevokedTokensByUserId(anyLong());
     }
 
+    // Regression for SEC-01: the profile update set a new email at once
     @Test
-    void updateProfile_newEmail_isMarkedUnverified() {
+    void updateProfile_changesNamesOnly() {
         managed.setIsEmailVerified(Boolean.TRUE);
 
-        boolean changed = service.updateProfile("Alicia", "B", "new@example.com");
+        service.updateProfile("Alicia", "B");
 
-        assertThat(changed).isTrue();
-        assertThat(managed.getEmail()).isEqualTo("new@example.com");
-        assertThat(managed.getIsEmailVerified()).isFalse();
         assertThat(managed.getName()).isEqualTo("Alicia");
-    }
-
-    @Test
-    void updateProfile_sameEmail_keepsVerification() {
-        managed.setIsEmailVerified(Boolean.TRUE);
-
-        assertThat(service.updateProfile("Alice", "A", "a@example.com")).isFalse();
+        assertThat(managed.getSurname()).isEqualTo("B");
+        assertThat(managed.getEmail()).isEqualTo("a@example.com");
         assertThat(managed.getIsEmailVerified()).isTrue();
     }
 
     @Test
     void anonymize_removesCredentialsAndRevokesSessions() {
         managed.setTotpSecret("SECRET");
+        managed.setPendingTotpSecret("PENDING");
+        managed.setPendingEmail("p@example.com");
         managed.setTotpEnabled(Boolean.TRUE);
         managed.setHomeCurrency(Currency.EUR);
         managed.setHomeCurrencyClientId("tab-1");
@@ -230,6 +226,8 @@ class UserServiceImplTest {
         assertThat(managed.getEmail()).startsWith("DLT#");
         assertThat(managed.getPassword()).isEqualTo("random-hash");
         assertThat(managed.getTotpSecret()).isNull();
+        assertThat(managed.getPendingTotpSecret()).isNull();
+        assertThat(managed.getPendingEmail()).isNull();
         assertThat(managed.getTotpEnabled()).isFalse();
         assertThat(managed.getHomeCurrency()).isNull();
         assertThat(managed.getHomeCurrencyClientId()).isNull();
@@ -252,7 +250,6 @@ class UserServiceImplTest {
 
     @Test
     void changePassword_confirmationMismatch_isRejected_andKeepsTheOldHash() {
-        when(passwordEncoder.matches("current", "hash")).thenReturn(true);
         ChangePasswordRequest request = ChangePasswordRequest.builder().currentPassword("current").newPassword("New1!pass").confirmPassword("Other1!pass").build();
 
         assertThatThrownBy(() -> service.changePassword(request))

@@ -31,12 +31,24 @@ class TokenFlowServicesTest {
 
     private final OneTimeTokenService tokens = mock(OneTimeTokenService.class);
     private final UserService userService = mock(UserService.class);
+    private final MailThrottleService throttle = mock(MailThrottleService.class);
+    private final EmailAvailability availability = mock(EmailAvailability.class);
+    private final EmailVerificationService emailVerification = mock(EmailVerificationService.class);
+    private final EmailedLinkService links = mock(EmailedLinkService.class);
+    private final TrustedDeviceService devices = mock(TrustedDeviceService.class);
+    private final CredentialGuard guard = mock(CredentialGuard.class);
+    private final TwoFactorService twoFactor = mock(TwoFactorService.class);
+    private final com.mtg.mtgwalletbe.security.audit.SecurityAuditService audit = mock(com.mtg.mtgwalletbe.security.audit.SecurityAuditService.class);
+    private final com.mtg.mtgwalletbe.repository.AccountRecoveryCancelTokenRepository cancelRepository = mock(com.mtg.mtgwalletbe.repository.AccountRecoveryCancelTokenRepository.class);
     private WalletUser user;
 
     @BeforeEach
     void setUp() {
         user = WalletUser.builder().id(1L).email("a@example.com").password("old").isEmailVerified(false).totpEnabled(true).build();
         when(tokens.issue(any(), any(), any(), any())).thenReturn("tok");
+        when(devices.trust(any(), any())).thenReturn(new TrustedDeviceService.Trusted(new com.mtg.mtgwalletbe.entity.TrustedDevice(), "device"));
+        when(throttle.tryAcquire(any(), any())).thenReturn(true);
+        when(userRepository.existsByIdAndEmail(1L, "a@example.com")).thenReturn(true);
     }
 
     private static final FrontendProperties FRONTEND = new FrontendProperties("https://app.example");
@@ -53,11 +65,12 @@ class TokenFlowServicesTest {
     private final WalletUserRepository userRepository = mock(WalletUserRepository.class);
 
     private PasswordResetService passwordResetService() {
-        return new PasswordResetService(resetRepository, userRepository, tokens, userService, FRONTEND);
+        return new PasswordResetService(resetRepository, userRepository, tokens, throttle, emailVerification, guard, twoFactor, devices, userService, audit, FRONTEND);
     }
 
     @Test
     void initiatePasswordReset_issues15MinuteToken_andMailsTheLink() {
+        user.setIsEmailVerified(true);
         when(userRepository.findByEmail("a@example.com")).thenReturn(Optional.of(user));
 
         passwordResetService().initiatePasswordReset("a@example.com");
@@ -80,21 +93,71 @@ class TokenFlowServicesTest {
     void resetPassword_replacesPassword_whichRevokesAllSessions() throws Exception {
         PasswordResetToken stored = new PasswordResetToken();
         stored.setUser(user);
-        when(tokens.consume(eq(resetRepository), eq("tok"), any(), any())).thenReturn(stored);
+        when(tokens.peek(eq(resetRepository), eq("tok"), any(), any())).thenReturn(stored);
 
-        passwordResetService().resetPassword("tok", "New1!pass");
+        passwordResetService().resetPassword("tok", "New1!pass", null);
 
         verify(userService).replacePassword(user, "New1!pass");
     }
 
     @Test
     void resetPassword_invalidToken_changesNothing() throws Exception {
-        when(tokens.consume(eq(resetRepository), eq("bad"), any(), any()))
+        when(tokens.peek(eq(resetRepository), eq("bad"), any(), any()))
                 .thenThrow(new MtgWalletGenericException(GenericExceptionMessages.INVALID_PASSWORD_RESET_TOKEN));
 
-        assertThatThrownBy(() -> passwordResetService().resetPassword("bad", "New1!pass"))
+        assertThatThrownBy(() -> passwordResetService().resetPassword("bad", "New1!pass", null))
                 .isInstanceOf(MtgWalletGenericException.class);
         assertThat(user.getPassword()).isEqualTo("old");
+        verifyNoInteractions(userService);
+    }
+
+    // Regression for SEC-01: a reset link went to an address nobody had proven
+    @Test
+    void initiatePasswordReset_unverifiedEmail_getsAVerificationLinkInstead() {
+        when(userRepository.findByEmail("a@example.com")).thenReturn(Optional.of(user));
+
+        passwordResetService().initiatePasswordReset("a@example.com");
+
+        verify(emailVerification).createVerificationToken(user);
+        verifyNoInteractions(tokens);
+    }
+
+    // Regression for SEC-06: every call sent another email
+    @Test
+    void initiatePasswordReset_withinTheCooldown_sendsNothing_andKeepsTheEarlierLink() {
+        user.setIsEmailVerified(true);
+        when(userRepository.findByEmail("a@example.com")).thenReturn(Optional.of(user));
+        when(throttle.tryAcquire(user, MailThrottleService.Purpose.PASSWORD_RESET)).thenReturn(false);
+
+        passwordResetService().initiatePasswordReset("a@example.com");
+
+        verifyNoInteractions(tokens);
+    }
+
+    // A request racing an undo read the intruder's address, then waited for the row lock
+    @Test
+    void initiatePasswordReset_addressChangedMeanwhile_issuesNoLink() {
+        user.setIsEmailVerified(true);
+        when(userRepository.findByEmail("a@example.com")).thenReturn(Optional.of(user));
+        when(userRepository.existsByIdAndEmail(1L, "a@example.com")).thenReturn(false);
+
+        passwordResetService().initiatePasswordReset("a@example.com");
+
+        verifyNoInteractions(tokens);
+    }
+
+    // Regression for SEC-02: the mailed link alone was enough although 2FA was on
+    @Test
+    void resetPassword_with2faAndNoCode_asksForIt_withoutUsingTheLink() throws Exception {
+        PasswordResetToken stored = new PasswordResetToken();
+        stored.setUser(user);
+        when(tokens.peek(eq(resetRepository), eq("tok"), any(), any())).thenReturn(stored);
+        when(twoFactor.isRequired(user)).thenReturn(true);
+
+        assertThatThrownBy(() -> passwordResetService().resetPassword("tok", "New1!pass", null))
+                .isInstanceOfSatisfying(MtgWalletGenericException.class,
+                        e -> assertThat(e.getError()).isEqualTo(GenericExceptionMessages.SECOND_FACTOR_REQUIRED));
+        verify(tokens, org.mockito.Mockito.never()).consume(any(), any(), any(), any());
         verifyNoInteractions(userService);
     }
 
@@ -104,7 +167,7 @@ class TokenFlowServicesTest {
     private final DefaultDataService defaultDataService = mock(DefaultDataService.class);
 
     private EmailVerificationService emailVerificationService() {
-        return new EmailVerificationService(verificationRepository, tokens, defaultDataService, FRONTEND);
+        return new EmailVerificationService(verificationRepository, userRepository, tokens, links, throttle, availability, defaultDataService, audit, FRONTEND);
     }
 
     @Test
@@ -158,12 +221,12 @@ class TokenFlowServicesTest {
     private final AuthenticationService authenticationService = mock(AuthenticationService.class);
 
     private AccountRecoveryService accountRecoveryService() {
-        return new AccountRecoveryService(recoveryRepository, authenticationService, tokens, FRONTEND);
+        return new AccountRecoveryService(recoveryRepository, cancelRepository, authenticationService, tokens, throttle, twoFactor, userService, devices, audit, FRONTEND);
     }
 
     @Test
     void initiateAccountRecovery_requiresCredentials() throws Exception {
-        when(authenticationService.authenticateUser("alice", "wrong"))
+        when(authenticationService.authenticateUser("alice", "wrong", null))
                 .thenThrow(new MtgWalletGenericException(GenericExceptionMessages.BAD_USERNAME_OR_PASSWORD));
         AccountRecoveryInitRequest request = new AccountRecoveryInitRequest();
         request.setUsername("alice");
@@ -176,7 +239,8 @@ class TokenFlowServicesTest {
 
     @Test
     void initiateAccountRecovery_issues10MinuteToken_andMailsTheLink() throws Exception {
-        when(authenticationService.authenticateUser("alice", "pw")).thenReturn(user);
+        when(authenticationService.authenticateUser("alice", "pw", null)).thenReturn(user);
+        when(twoFactor.isRequired(user)).thenReturn(true);
         AccountRecoveryInitRequest request = new AccountRecoveryInitRequest();
         request.setUsername("alice");
         request.setPassword("pw");
@@ -187,14 +251,19 @@ class TokenFlowServicesTest {
         assertThat(sentHtml("a@example.com", "Account Recovery Request")).contains("https://app.example/recover-account/tok");
     }
 
+    // Regression for SEC-02: the link turned 2FA off at once
     @Test
-    void recoverAccount_disablesTotp() throws Exception {
+    void recoverAccount_onlySchedulesTheRemoval_andRevokesSessions() throws Exception {
         AccountRecoveryToken stored = new AccountRecoveryToken();
         stored.setUser(user);
         when(tokens.consume(eq(recoveryRepository), eq("tok"), any(), any())).thenReturn(stored);
+        when(twoFactor.isRequired(user)).thenReturn(true);
 
         accountRecoveryService().recoverAccount("tok");
 
-        assertThat(user.getTotpEnabled()).isFalse();
+        assertThat(user.getTotpEnabled()).isTrue();
+        assertThat(user.getTwoFactorRemovalAt()).isAfter(java.time.LocalDateTime.now().plusHours(71));
+        verify(userService).revokeAllSessions(1L);
+        assertThat(sentHtml("a@example.com", "Two-Factor Authentication Will Be Disabled")).contains("https://app.example/cancel-recovery/tok");
     }
 }

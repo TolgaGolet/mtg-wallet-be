@@ -17,7 +17,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 class RateLimitingFilterTest {
 
     private static final int MAX = 3;
-    private final RateLimitingFilter filter = new RateLimitingFilter(MAX, 60);
+    private final RateLimitingFilter filter = new RateLimitingFilter(MAX, 60, 10, 5);
 
     private int call(String remoteAddr, String forwardedFor) throws Exception {
         MockHttpServletRequest request = new MockHttpServletRequest("GET", "/api/test");
@@ -66,6 +66,30 @@ class RateLimitingFilterTest {
             assertThat(passed).isEqualTo(MAX);
         } finally {
             pool.shutdownNow();
+        }
+    }
+
+    private static int allowed(RateLimitingFilter filter, String path) throws Exception {
+        for (int i = 0; i < 30; i++) {
+            MockHttpServletRequest request = new MockHttpServletRequest("POST", path);
+            request.setServletPath(path);
+            MockHttpServletResponse response = new MockHttpServletResponse();
+            filter.doFilter(request, response, new MockFilterChain());
+            if (response.getStatus() == 429) {
+                return i;
+            }
+        }
+        return 30;
+    }
+
+    // SEC-03 / SEC-06: stricter per-IP limits for guessable secrets and email-sending requests
+    @Test
+    void credentialAndMailPathsHaveTheirOwnLimits() throws Exception {
+        for (String[] expected : new String[][]{
+                {"/auth/authenticate", "10"}, {"/auth/totp/verify", "10"}, {"/auth/register", "5"},
+                {"/auth/password-reset/request", "5"}, {"/email-verification/resend/alice", "5"},
+                {"/auth/refresh-token", "30"}, {"/auth/logout", "30"}, {"/transaction/create", "30"}}) {
+            assertThat(allowed(new RateLimitingFilter(1000, 60, 10, 5), expected[0])).as(expected[0]).isEqualTo(Integer.parseInt(expected[1]));
         }
     }
 }
