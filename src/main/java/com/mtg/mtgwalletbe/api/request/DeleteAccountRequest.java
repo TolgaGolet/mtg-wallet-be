@@ -8,7 +8,7 @@ import lombok.NoArgsConstructor;
 import lombok.Data;
 
 import static com.mtg.mtgwalletbe.entity.WalletUser.PASSWORD_REGULAR_EXPRESSION;
-import static com.mtg.mtgwalletbe.security.service.TotpService.TOTP_REGULAR_EXPRESSION;
+import static com.mtg.mtgwalletbe.security.service.TotpService.SECOND_FACTOR_REGULAR_EXPRESSION;
 
 @Data
 @Builder
@@ -18,6 +18,6 @@ public class DeleteAccountRequest {
     @NotNull
     @Pattern(regexp = PASSWORD_REGULAR_EXPRESSION)
     private String password;
-    @Pattern(regexp = TOTP_REGULAR_EXPRESSION)
+    @Pattern(regexp = SECOND_FACTOR_REGULAR_EXPRESSION)
     private String verificationCode;
 }

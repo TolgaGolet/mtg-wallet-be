@@ -19,9 +19,7 @@ import java.util.List;
 import static org.assertj.core.api.Assertions.assertThat;
 
 // F7: custom @Query methods were never executed by a test. Runs on the offline H2 database (PostgreSQL mode);
-// each test rolls back. Not covered: the native UserTokenRepository.deleteOlderTokensOfUserByCount. H2 re-evaluates
-// its COUNT/LIMIT subqueries row by row while deleting (PostgreSQL uses the statement snapshot), so on H2 the result
-// depends on row order; it needs a PostgreSQL (Testcontainers) test.
+// each test rolls back.
 @SpringBootTest
 @ActiveProfiles("unittest")
 @Transactional

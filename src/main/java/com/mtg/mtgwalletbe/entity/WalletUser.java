@@ -12,9 +12,9 @@ import org.hibernate.annotations.DynamicUpdate;
 import org.springframework.security.core.GrantedAuthority;
 import org.springframework.security.core.userdetails.UserDetails;
 
+import java.time.LocalDateTime;
 import java.util.Collection;
 import java.util.HashSet;
-import java.util.List;
 import java.util.Set;
 
 @Getter
@@ -36,7 +36,8 @@ public class WalletUser extends Auditable implements UserDetails {
     public static final int NAME_MIN_LENGTH = 3;
     public static final int NAME_MAX_LENGTH = 15;
     public static final int SURNAME_MAX_LENGTH = 15;
-    public static final String PASSWORD_REGULAR_EXPRESSION = "^(?=.*[a-z])(?=.*[A-Z])(?=.*\\d)(?=.*[!@#$%^&*(),.?\":{}|<>])[A-Za-z\\d!@#$%^&*(),.?\":{}|<>]{8,64}$";
+    public static final String PASSWORD_REGULAR_EXPRESSION = "^(?=.*[a-z])(?=.*[A-Z])(?=.*\\d)(?=.*[\\p{P}\\p{S}])[\\p{L}\\p{M}\\p{N}\\p{P}\\p{S} ]{8,64}$";
+    public static final int PASSWORD_MAX_BYTES = 72; // bcrypt's limit; checked on new passwords (PasswordByteLimit)
 
     @Id
     @GeneratedValue(strategy = GenerationType.AUTO)
@@ -64,18 +65,7 @@ public class WalletUser extends Auditable implements UserDetails {
     @ToString.Exclude
     @Builder.Default // without it, WalletUser.builder() leaves roles null
     private Set<Role> roles = new HashSet<>();
-    @OneToMany(mappedBy = "user", fetch = FetchType.LAZY, cascade = CascadeType.ALL)
-    @ToString.Exclude
-    private List<UserToken> userTokens;
-    @OneToMany(mappedBy = "user", fetch = FetchType.LAZY, cascade = CascadeType.ALL)
-    @ToString.Exclude
-    private List<Account> accounts;
-    @OneToMany(mappedBy = "user", fetch = FetchType.LAZY, cascade = CascadeType.ALL)
-    @ToString.Exclude
-    private List<Payee> payees;
-    @OneToMany(mappedBy = "user", fetch = FetchType.LAZY, cascade = CascadeType.ALL)
-    @ToString.Exclude
-    private List<Category> categories;
+    // No collections of the user's accounts, payees, ...: a cascade makes CredentialGuard's refresh load all of them
     // LAZY: never read in a request, so the JWT filter's per-request user load doesn't join these
     @ManyToOne(fetch = FetchType.LAZY)
     @JoinColumn(name = "default_payee_id_for_expense")
@@ -96,6 +86,41 @@ public class WalletUser extends Auditable implements UserDetails {
     private Boolean totpEnabled = false;
     @ToString.Exclude // never in logs
     private String totpSecret;
+    @ToString.Exclude // never in logs; becomes totpSecret once a code proves the authenticator has it
+    private String pendingTotpSecret;
+    private LocalDateTime twoFactorRemovalAt; // account recovery: 2FA goes off at the first login after this
+    @Column(length = EMAIL_MAX_LENGTH)
+    private String pendingEmail; // becomes email once its verification link is opened
+    // Brute-force protection (CredentialGuard). Logging in and confirming the password while logged in are counted
+    // apart: anyone can fail a login, and that must not block a signed-in owner
+    @Embedded
+    @AttributeOverride(name = "failures", column = @Column(name = "password_failures"))
+    @AttributeOverride(name = "failuresSince", column = @Column(name = "password_failures_since"))
+    @AttributeOverride(name = "lockedUntil", column = @Column(name = "password_locked_until"))
+    private AttemptCounter loginAttempts;
+    @Embedded
+    @AttributeOverride(name = "failures", column = @Column(name = "reauth_failures"))
+    @AttributeOverride(name = "failuresSince", column = @Column(name = "reauth_failures_since"))
+    @AttributeOverride(name = "lockedUntil", column = @Column(name = "reauth_locked_until"))
+    private AttemptCounter reauthAttempts;
+    @Embedded
+    @AttributeOverride(name = "failures", column = @Column(name = "totp_failures"))
+    @AttributeOverride(name = "failuresSince", column = @Column(name = "totp_failures_since"))
+    @AttributeOverride(name = "lockedUntil", column = @Column(name = "totp_locked_until"))
+    private AttemptCounter totpAttempts; // at login; knowing the password is enough to lock it, so the others are apart
+    @Embedded
+    @AttributeOverride(name = "failures", column = @Column(name = "reset_totp_failures"))
+    @AttributeOverride(name = "failuresSince", column = @Column(name = "reset_totp_failures_since"))
+    @AttributeOverride(name = "lockedUntil", column = @Column(name = "reset_totp_locked_until"))
+    private AttemptCounter resetTotpAttempts;
+    @Embedded
+    @AttributeOverride(name = "failures", column = @Column(name = "reauth_totp_failures"))
+    @AttributeOverride(name = "failuresSince", column = @Column(name = "reauth_totp_failures_since"))
+    @AttributeOverride(name = "lockedUntil", column = @Column(name = "reauth_totp_locked_until"))
+    private AttemptCounter reauthTotpAttempts;
+    // The daily transaction limit (WalletUserRepository.countTransaction)
+    private LocalDateTime transactionWindowStart;
+    private Integer transactionsInWindow;
     @Column(length = 10)
     @Convert(converter = LenientCurrencyConverter.class) // a stale value must not break the per-request user load
     private Currency homeCurrency; // null until the user picks one
@@ -103,6 +128,53 @@ public class WalletUser extends Auditable implements UserDetails {
     @Column(length = 36)
     private String homeCurrencyClientId;
     private Long homeCurrencySequence;
+
+    public boolean hasVerifiedEmail() {
+        return Boolean.TRUE.equals(isEmailVerified);
+    }
+
+    /** Every 2FA field, for TwoFactorService.disable and account deletion: no secret may be left behind. */
+    public void clearTwoFactor() {
+        totpEnabled = Boolean.FALSE;
+        totpSecret = null;
+        pendingTotpSecret = null;
+        twoFactorRemovalAt = null;
+    }
+
+    public AttemptCounter getLoginAttempts() {
+        if (loginAttempts == null) {
+            loginAttempts = new AttemptCounter();
+        }
+        return loginAttempts;
+    }
+
+    public AttemptCounter getReauthAttempts() {
+        if (reauthAttempts == null) {
+            reauthAttempts = new AttemptCounter();
+        }
+        return reauthAttempts;
+    }
+
+    public AttemptCounter getTotpAttempts() {
+        if (totpAttempts == null) {
+            totpAttempts = new AttemptCounter();
+        }
+        return totpAttempts;
+    }
+
+    public AttemptCounter getResetTotpAttempts() {
+        if (resetTotpAttempts == null) {
+            resetTotpAttempts = new AttemptCounter();
+        }
+        return resetTotpAttempts;
+    }
+
+    public AttemptCounter getReauthTotpAttempts() {
+        if (reauthTotpAttempts == null) {
+            reauthTotpAttempts = new AttemptCounter();
+        }
+        return reauthTotpAttempts;
+    }
 
     @Override
     public Collection<? extends GrantedAuthority> getAuthorities() {

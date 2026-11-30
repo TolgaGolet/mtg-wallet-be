@@ -16,6 +16,7 @@ import com.mtg.mtgwalletbe.exception.MtgWalletGenericException;
 import com.mtg.mtgwalletbe.exception.enums.GenericExceptionMessages;
 import com.mtg.mtgwalletbe.mapper.TransactionServiceMapper;
 import com.mtg.mtgwalletbe.repository.TransactionRepository;
+import com.mtg.mtgwalletbe.repository.WalletUserRepository;
 import com.mtg.mtgwalletbe.service.dto.*;
 import com.mtg.mtgwalletbe.specification.TransactionSpecification;
 import jakarta.persistence.EntityManager;
@@ -42,6 +43,7 @@ import static com.mtg.mtgwalletbe.service.DomainLimits.allByName;
 @Transactional
 public class TransactionServiceImpl implements TransactionService {
     private final TransactionRepository repository;
+    private final WalletUserRepository walletUserRepository;
     private final TransactionServiceMapper mapper;
     private final PayeeService payeeService;
     private final AccountService accountService;
@@ -57,6 +59,11 @@ public class TransactionServiceImpl implements TransactionService {
     @Loggable(logArgs = false, logResult = false) // amounts, notes and balances are personal financial data
     public TransactionDto create(TransactionCreateRequest transactionCreateRequest) throws MtgWalletGenericException {
         TransactionType transactionType = TransactionType.of(transactionCreateRequest.getTypeValue());
+        LocalDateTime now = LocalDateTime.now();
+        if (walletUserRepository.countTransaction(userService.getCurrentUserId(), now, now.minusDays(1),
+                DomainLimits.MAX_TRANSACTIONS_PER_DAY) == 0) {
+            throw new MtgWalletGenericException(GenericExceptionMessages.TRANSACTIONS_LIMIT_EXCEEDED);
+        }
         // Validate before creating a payee: cheap checks first, no write ahead of a business error
         AccountDto sourceAccountDto = getAccountForTransaction(transactionCreateRequest.getSourceAccountId(), Set.of());
         AccountDto targetAccountDto = getAccountForTransaction(transactionCreateRequest.getTargetAccountId(), Set.of());

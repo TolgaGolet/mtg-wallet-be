@@ -1,5 +1,10 @@
 package com.mtg.mtgwalletbe.service;
 
+import com.mtg.mtgwalletbe.security.audit.SecurityEventType;
+import com.mtg.mtgwalletbe.security.audit.SecurityAuditService;
+import com.mtg.mtgwalletbe.security.service.CredentialGuard;
+import com.mtg.mtgwalletbe.security.service.EmailedLinkService;
+import com.mtg.mtgwalletbe.exception.CredentialsRejectedException;
 import com.mtg.mtgwalletbe.api.request.ChangePasswordRequest;
 import com.mtg.mtgwalletbe.entity.Payee;
 import com.mtg.mtgwalletbe.entity.Role;
@@ -29,12 +34,15 @@ import java.util.UUID;
 
 @Service
 @RequiredArgsConstructor
-@Transactional
+@Transactional(noRollbackFor = CredentialsRejectedException.class)
 public class UserServiceImpl implements UserService {
     private final UserServiceMapper mapper;
     private final WalletUserRepository walletUserRepository;
     private final RoleRepository roleRepository;
     private final PasswordEncoder passwordEncoder;
+    private final CredentialGuard credentialGuard;
+    private final EmailedLinkService emailedLinkService;
+    private final SecurityAuditService audit;
     private final UserTokenRepository userTokenRepository;
 
     @Override
@@ -149,38 +157,36 @@ public class UserServiceImpl implements UserService {
     @Override
     public void changePassword(ChangePasswordRequest request) throws MtgWalletGenericException {
         WalletUser user = getCurrentUserEntity();
-        if (!passwordEncoder.matches(request.getCurrentPassword(), user.getPassword())) {
-            throw new MtgWalletGenericException(GenericExceptionMessages.WRONG_PASSWORD);
-        }
+        credentialGuard.requirePassword(user, request.getCurrentPassword());
         if (!request.getNewPassword().equals(request.getConfirmPassword())) {
             throw new MtgWalletGenericException(GenericExceptionMessages.PASSWORDS_MISMATCH);
         }
         replacePassword(user, request.getNewPassword());
+        audit.success(SecurityEventType.PASSWORD_CHANGED, user.getId());
     }
 
     @Override
     public void replacePassword(WalletUser user, String rawPassword) {
         user.setPassword(passwordEncoder.encode(rawPassword)); // managed: dirty checking saves it
+        user.getReauthAttempts().reset();
+        user.getLoginAttempts().reset(); // wrong guesses at the old password don't lock the new one
+        emailedLinkService.discardPendingEmailChange(user); // whoever asked for it knew the old password
+        emailedLinkService.discardAccessLinks(user);
         revokeAllSessions(user.getId()); // whoever else holds a token loses it with the old password
     }
 
     @Override
     public void revokeAllSessions(Long userId) {
+        walletUserRepository.findByIdForUpdate(userId); // a refresh running now must not bring a session back
         // Managed rows: dirty checking saves them
         userTokenRepository.findAllNotFullyRevokedTokensByUserId(userId).forEach(UserToken::revoke);
     }
 
     @Override
-    public boolean updateProfile(String name, String surname, String email) {
+    public void updateProfile(String name, String surname) {
         WalletUser user = getCurrentUserEntity();
         user.setName(name);
         user.setSurname(surname);
-        boolean emailChanged = !Objects.equals(email, user.getEmail());
-        if (emailChanged) {
-            user.setEmail(email);
-            user.setIsEmailVerified(Boolean.FALSE);
-        }
-        return emailChanged;
     }
 
     @Override
@@ -196,14 +202,12 @@ public class UserServiceImpl implements UserService {
         user.setHomeCurrencyClientId(null);
         user.setHomeCurrencySequence(null);
         // No credentials survive deletion: unguessable password, no 2FA secret, every session revoked
-        user.setTotpSecret(null);
-        user.setTotpEnabled(Boolean.FALSE);
+        user.setPendingEmail(null);
+        user.clearTwoFactor();
+        user.getTotpAttempts().reset();
+        user.getResetTotpAttempts().reset();
+        user.getReauthTotpAttempts().reset();
         replacePassword(user, UUID.randomUUID().toString());
-    }
-
-    @Override
-    public boolean emailExists(String email) {
-        return walletUserRepository.existsByEmail(email);
     }
 
     private WalletUser findByUsername(String username) {

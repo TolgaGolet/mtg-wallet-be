@@ -17,4 +17,5 @@ public class WalletUserBasicDto {
     private String surname;
     private Boolean isDefaultsCreated;
     private Boolean totpEnabled;
+    private String pendingEmail;
 }

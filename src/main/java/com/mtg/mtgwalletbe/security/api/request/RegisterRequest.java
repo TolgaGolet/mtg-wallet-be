@@ -1,5 +1,6 @@
 package com.mtg.mtgwalletbe.security.api.request;
 
+import com.mtg.mtgwalletbe.api.request.PasswordByteLimit;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Size;
@@ -30,5 +31,6 @@ public class RegisterRequest {
     private String surname;
     @NotNull
     @Pattern(regexp = PASSWORD_REGULAR_EXPRESSION)
+    @PasswordByteLimit
     private String password;
 }

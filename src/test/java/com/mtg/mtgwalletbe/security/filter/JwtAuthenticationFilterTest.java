@@ -45,12 +45,12 @@ class JwtAuthenticationFilterTest {
 
     // Refresh tokens are stored as active UserToken rows too; only BEARER rows authenticate API calls
     @ParameterizedTest
-    @CsvSource({"BEARER, true", "REFRESH, false"})
-    void onlyActiveAccessTokenRowsAuthenticate(TokenType rowType, boolean authenticated) throws Exception {
+    @CsvSource({"BEARER, true, true", "REFRESH, true, false", "BEARER, false, false"}) // the last one: SEC-05, unverified users
+    void onlyActiveAccessTokenRowsAuthenticate(TokenType rowType, boolean verified, boolean authenticated) throws Exception {
         JwtService jwtService = mock(JwtService.class);
         UserDetailsService userDetailsService = mock(UserDetailsService.class);
         UserTokenRepository userTokenRepository = mock(UserTokenRepository.class);
-        WalletUser user = WalletUser.builder().id(1L).username("alice").build();
+        WalletUser user = WalletUser.builder().id(1L).username("alice").isEmailVerified(verified).build();
         Claims claims = mock(Claims.class);
         when(claims.getSubject()).thenReturn("alice");
         when(jwtService.parseClaims("tok")).thenReturn(claims);

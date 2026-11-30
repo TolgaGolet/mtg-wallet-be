@@ -51,7 +51,7 @@ class PasswordAndRecoveryApiTest {
     void reset_passesPathTokenAndNewPassword() throws Exception {
         passwordReset.perform(post("/auth/password-reset/reset/tok-123").with(json("{'password':'" + VALID_PASSWORD + "'}")))
                 .andExpect(status().isOk());
-        verify(passwordResetService).resetPassword("tok-123", VALID_PASSWORD);
+        verify(passwordResetService).resetPassword("tok-123", VALID_PASSWORD, null);
     }
 
     @Test
@@ -64,7 +64,7 @@ class PasswordAndRecoveryApiTest {
     @Test
     void reset_expiredToken_is400_withItsErrorCode() throws Exception {
         doThrow(new MtgWalletGenericException(GenericExceptionMessages.EXPIRED_PASSWORD_RESET_TOKEN))
-                .when(passwordResetService).resetPassword("old", VALID_PASSWORD);
+                .when(passwordResetService).resetPassword("old", VALID_PASSWORD, null);
 
         passwordReset.perform(post("/auth/password-reset/reset/old").with(json("{'password':'" + VALID_PASSWORD + "'}")))
                 .andExpect(status().isBadRequest())

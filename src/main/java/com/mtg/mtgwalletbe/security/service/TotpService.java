@@ -22,6 +22,8 @@ public class TotpService {
     private final CodeGenerator codeGenerator = new DefaultCodeGenerator();
     private final CodeVerifier codeVerifier = new DefaultCodeVerifier(codeGenerator, timeProvider);
     public static final String TOTP_REGULAR_EXPRESSION = "^[0-9]{6}$";
+    /** A TOTP code, or a backup code (BackupCodeService) with or without its dashes. */
+    public static final String SECOND_FACTOR_REGULAR_EXPRESSION = "^([0-9]{6}|[A-Za-z2-9]{4}-?[A-Za-z2-9]{4}-?[A-Za-z2-9]{4})$";
 
     public String generateSecret() {
         return secretGenerator.generate();

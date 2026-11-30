@@ -19,6 +19,7 @@ public class ChangePasswordRequest {
     private String currentPassword;
     @NotNull
     @Pattern(regexp = PASSWORD_REGULAR_EXPRESSION)
+    @PasswordByteLimit
     private String newPassword;
     @NotNull
     @Pattern(regexp = PASSWORD_REGULAR_EXPRESSION)

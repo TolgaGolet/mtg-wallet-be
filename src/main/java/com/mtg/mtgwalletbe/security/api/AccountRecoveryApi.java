@@ -2,6 +2,7 @@ package com.mtg.mtgwalletbe.security.api;
 
 import com.mtg.mtgwalletbe.exception.MtgWalletGenericException;
 import com.mtg.mtgwalletbe.security.api.request.AccountRecoveryInitRequest;
+import com.mtg.mtgwalletbe.security.api.response.CancelLinkResponse;
 import com.mtg.mtgwalletbe.security.service.AccountRecoveryService;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
@@ -28,5 +29,11 @@ public class AccountRecoveryApi {
             @PathVariable String token) throws MtgWalletGenericException {
         accountRecoveryService.recoverAccount(token);
         return ResponseEntity.ok().build();
+    }
+
+    @PostMapping("/cancel/{token}")
+    public ResponseEntity<CancelLinkResponse> cancelRecovery(
+            @PathVariable String token) throws MtgWalletGenericException {
+        return ResponseEntity.ok(new CancelLinkResponse(accountRecoveryService.cancelRecovery(token)));
     }
 }
