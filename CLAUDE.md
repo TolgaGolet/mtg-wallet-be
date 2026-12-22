@@ -23,6 +23,11 @@ There is no linter configured. Tests are JUnit 5 + Mockito unit tests plus a `@S
 
 The server runs under context path `/api` (e.g. `http://localhost:8080/api/transaction/search`). Swagger UI and `/v3/api-docs` are both toggled by `IS_SWAGGER_UI_ENABLED` (springdoc warns at startup whenever api-docs is on); keep it false in prod.
 
+## Branch flow
+
+- Create feature branches from `test`, never from `main`.
+- Open feature pull requests against `test`. Only `test` is merged into `main`, by its own pull request.
+
 ## Profiles & configuration
 
 - `application.properties` sets `spring.profiles.active=${ACTIVE_PROFILE}`, the `/api` context path, and `spring.web.error.include-message=never` (Boot 4 silently ignores the old `server.error.*` names).
