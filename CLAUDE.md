@@ -27,6 +27,7 @@ The server runs under context path `/api` (e.g. `http://localhost:8080/api/trans
 
 - Create feature branches from `test`, never from `main`.
 - Open feature pull requests against `test`. Only `test` is merged into `main`, by its own pull request.
+- Dependabot version updates target `test` too (`target-branch` in `.github/dependabot.yml`, read from `main`). Its security updates always open against `main`, so change their base to `test` by hand.
 
 ## Profiles & configuration
 
