@@ -1,9 +1,11 @@
 # Dependabot: opens pull requests when dependencies have new versions or security fixes.
 # Docs: https://docs.github.com/code-security/dependabot/working-with-dependabot/dependabot-options-reference
+# Merges go feature -> test -> main, so version updates target test (security updates always open against main).
 version: 2
 updates:
   - package-ecosystem: "maven"
     directory: "/"
+    target-branch: "test"
     schedule:
       interval: "weekly"
       day: "monday"
@@ -17,6 +19,7 @@ updates:
 
   - package-ecosystem: "docker"
     directory: "/"
+    target-branch: "test"
     schedule:
       interval: "weekly"
       day: "monday"
