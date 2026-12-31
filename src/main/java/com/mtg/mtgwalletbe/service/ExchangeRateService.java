@@ -13,11 +13,13 @@ import org.springframework.context.event.EventListener;
 import org.springframework.scheduling.annotation.Async;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
+import org.springframework.web.client.ResourceAccessException;
 
 import java.math.BigDecimal;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.Comparator;
 import java.util.EnumMap;
 import java.util.List;
@@ -31,14 +33,16 @@ import java.util.stream.Collectors;
 /**
  * Keeps the latest exchange rates in the database, so they survive restarts and a source that is down.
  * They are refreshed hourly, at startup (the hosting plan stops an idle server, which misses the hourly run), and when
- * a request finds them outdated. REFRESH_INTERVAL bounds all three together to about 800 requests a month.
+ * a request finds them outdated. All three together ask the source at most once for each hour's rates, and not at all
+ * while the currency market is closed (see isDue): about 560 requests in the busiest month of the free plan's 1,000.
  */
 @Slf4j
 @Service
 public class ExchangeRateService {
-    // Just under an hour, so the hourly run is always due; the source's free plan allows 1,000 requests a month
-    static final Duration REFRESH_INTERVAL = Duration.ofMinutes(55);
-    static final Duration RETRY_AFTER_FAILURE = Duration.ofMinutes(15);
+    // The source publishes a minute or two past each hour; the hourly run (at :05) comes after this
+    private static final Duration PUBLISHED_PAST_THE_HOUR = Duration.ofMinutes(3);
+    // Only when the source gave no answer; an answer that can't be used or saved has cost a request already
+    static final Duration RETRY_AFTER_NO_ANSWER = Duration.ofMinutes(15);
     // How long a request waits for a refresh that another thread runs, e.g. the one at startup after the server slept
     private static final Duration WAIT_FOR_RUNNING_REFRESH = Duration.ofSeconds(3);
 
@@ -84,7 +88,6 @@ public class ExchangeRateService {
         refreshIfDue(Duration.ZERO);
     }
 
-    // The source publishes a minute or two past each hour
     @Scheduled(cron = "0 5 * * * *")
     public void refreshHourly() {
         refreshIfDue(Duration.ZERO);
@@ -102,16 +105,28 @@ public class ExchangeRateService {
             }
             List<ExchangeRate> saved = repository.findAll();
             if (saved.size() == Currency.values().length
-                    && saved.stream().allMatch(rate -> rate.getFetchedAt().plus(REFRESH_INTERVAL).isAfter(now))) {
+                    && saved.stream().noneMatch(rate -> isDue(rate.getFetchedAt(), now))) {
                 return;
             }
             save(saved, client.fetchLatest(), now);
         } catch (RuntimeException e) {
-            retryAt = now.plus(RETRY_AFTER_FAILURE);
+            retryAt = e instanceof ResourceAccessException ? now.plus(RETRY_AFTER_NO_ANSWER) : lastPublication(now).plus(Duration.ofHours(1));
             log.error("Could not refresh the exchange rates, keeping the saved ones: {}", e.toString());
         } finally {
             refreshing.unlock();
         }
+    }
+
+    /**
+     * Whether the source has newer rates than those fetched then: it published since, and the market was open in between.
+     * So the first run after the market closes on Friday still gets the closing rates, and the next is on Sunday.
+     */
+    private static boolean isDue(Instant fetchedAt, Instant now) {
+        return fetchedAt.isBefore(lastPublication(now)) && ForexMarket.openTimeBetween(fetchedAt, now).isPositive();
+    }
+
+    private static Instant lastPublication(Instant now) {
+        return now.minus(PUBLISHED_PAST_THE_HOUR).truncatedTo(ChronoUnit.HOURS).plus(PUBLISHED_PAST_THE_HOUR);
     }
 
     private boolean lock(Duration maxWait) {

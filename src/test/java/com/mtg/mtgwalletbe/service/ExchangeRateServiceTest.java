@@ -8,10 +8,13 @@ import com.mtg.mtgwalletbe.repository.ExchangeRateRepository.SavedRate;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.mockito.junit.jupiter.MockitoSettings;
 import org.mockito.quality.Strictness;
+import org.springframework.web.client.ResourceAccessException;
 
 import java.math.BigDecimal;
 import java.time.Clock;
@@ -27,6 +30,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
@@ -108,14 +112,30 @@ class ExchangeRateServiceTest {
     @Test
     void sourceDown_keepsTheOldRates_markedOutdated_andWaitsBeforeTryingAgain() {
         saved(now.minus(Duration.ofHours(4)), now.minus(Duration.ofHours(4)));
-        when(client.fetchLatest()).thenThrow(new IllegalStateException("down"));
+        when(client.fetchLatest()).thenThrow(new ResourceAccessException("down"));
 
         assertThat(service.getLatest().orElseThrow().outdated()).isTrue();
         assertThat(service.getLatest().orElseThrow().outdated()).isTrue();
         verify(client, times(1)).fetchLatest();
 
-        now = now.plus(ExchangeRateService.RETRY_AFTER_FAILURE);
+        now = now.plus(ExchangeRateService.RETRY_AFTER_NO_ANSWER);
         service.getLatest();
+        verify(client, times(2)).fetchLatest();
+    }
+
+    // An answer has cost a request, so an unusable one (or a failing save) isn't asked for again before the next hour
+    @Test
+    void unusableAnswer_isNotAskedForAgain_beforeTheNextPublication() {
+        when(client.fetchLatest()).thenThrow(new IllegalStateException("unusable"));
+
+        now = TUESDAY_NOON.plus(Duration.ofMinutes(5));
+        service.refreshHourly();
+        now = TUESDAY_NOON.plus(Duration.ofMinutes(50));
+        service.getLatest();
+        verify(client, times(1)).fetchLatest();
+
+        now = TUESDAY_NOON.plus(Duration.ofMinutes(65));
+        service.refreshHourly();
         verify(client, times(2)).fetchLatest();
     }
 
@@ -138,16 +158,85 @@ class ExchangeRateServiceTest {
         verify(client, times(1)).fetchLatest();
     }
 
+    // Also right after a refresh at another minute (startup or a request)
     @Test
-    void hourlyRun_isAlwaysDue_andAMonthStaysWithinTheFreePlan() {
-        saved(now, now);
-        published(now);
+    void hourlyRun_isDueEveryHour_andOnlyOncePerHour() {
+        Instant tenToEleven = Instant.parse("2026-11-10T10:50:00Z");
+        saved(tenToEleven, tenToEleven);
+        published(tenToEleven);
 
-        now = now.plus(Duration.ofHours(1));
+        now = Instant.parse("2026-11-10T11:05:00Z");
         service.refreshHourly();
+        verify(client, times(1)).fetchLatest();
 
-        verify(client).fetchLatest();
-        assertThat(Duration.ofDays(31).dividedBy(ExchangeRateService.REFRESH_INTERVAL)).isLessThan(1000);
+        now = Instant.parse("2026-11-10T11:59:00Z");
+        service.refreshAtStartup();
+        verify(client, times(1)).fetchLatest();
+
+        now = Instant.parse("2026-11-10T12:05:00Z");
+        service.refreshHourly();
+        verify(client, times(2)).fetchLatest();
+    }
+
+    // The market closes Friday 22:00 UTC and opens Sunday 22:00 UTC
+    @Test
+    void whileTheMarketIsClosed_onlyTheClosingRatesAreFetched() {
+        Instant fridayEvening = Instant.parse("2026-11-13T21:05:00Z");
+        saved(fridayEvening, fridayEvening);
+        published(fridayEvening);
+
+        now = Instant.parse("2026-11-13T22:05:00Z");
+        service.refreshHourly();
+        verify(client, times(1)).fetchLatest();
+
+        for (now = Instant.parse("2026-11-13T23:05:00Z"); now.isBefore(Instant.parse("2026-11-15T22:00:00Z")); now = now.plus(Duration.ofHours(1))) {
+            service.refreshHourly();
+        }
+        verify(client, times(1)).fetchLatest();
+
+        now = Instant.parse("2026-11-15T22:05:00Z");
+        service.refreshHourly();
+        verify(client, times(2)).fetchLatest();
+    }
+
+    // A server that slept through Friday's close catches up on the weekend, once
+    @Test
+    void aServerThatWakesOnTheWeekend_fetchesOnce() {
+        Instant fridayNoon = Instant.parse("2026-11-13T12:00:00Z");
+        saved(fridayNoon, fridayNoon);
+        published(Instant.parse("2026-11-13T22:00:00Z"));
+
+        now = Instant.parse("2026-11-14T10:00:00Z");
+        service.refreshAtStartup();
+        now = Instant.parse("2026-11-15T10:00:00Z");
+        assertThat(service.getLatest().orElseThrow().outdated()).isFalse();
+
+        verify(client, times(1)).fetchLatest();
+    }
+
+    // Every 5 minutes a request and every 7 hours a restart, on top of the hourly run, in months with the most open hours
+    @ParameterizedTest
+    @ValueSource(strings = {"2026-12-01T00:00:00Z", "2027-03-01T00:00:00Z"})
+    void aBusyMonth_withRestarts_staysWellWithinTheFreePlan(String monthStart) {
+        AtomicInteger requests = new AtomicInteger();
+        when(client.fetchLatest()).thenAnswer(call -> {
+            requests.incrementAndGet();
+            return new ExchangeRateClient.PublishedRates(PER_USD, now.minus(Duration.ofDays(1))); // stuck, so every request asks
+        });
+        Instant start = Instant.parse(monthStart);
+        for (now = start; now.isBefore(start.plus(Duration.ofDays(31))); now = now.plus(Duration.ofMinutes(5))) {
+            long minute = Duration.between(start, now).toMinutes();
+            if (minute % (7 * 60) == 0) {
+                service = service(Duration.ofHours(3));
+                service.refreshAtStartup();
+            }
+            if (minute % 60 == 5) {
+                service.refreshHourly();
+            }
+            service.getLatest();
+        }
+
+        assertThat(requests.get()).isBetween(500, 570);
     }
 
     @Test
