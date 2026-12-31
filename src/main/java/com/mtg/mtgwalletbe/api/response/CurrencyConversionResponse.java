@@ -14,7 +14,7 @@ import java.util.List;
 @NoArgsConstructor
 @AllArgsConstructor
 public class CurrencyConversionResponse {
-    private boolean available; // false: no rates were ever saved, so the total holds only the picked currency
+    private boolean available; // false: a needed rate was never saved, so the total holds only the picked currency
     private boolean outdated; // the rates are older than mtgWallet.exchangeRate.maxAge
     private Instant publishedAt; // null when not available
     private List<UsedRate> rates; // only the currencies that were converted, in declared order

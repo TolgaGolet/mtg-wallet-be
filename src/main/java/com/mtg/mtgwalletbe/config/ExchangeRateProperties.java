@@ -13,7 +13,7 @@ import java.time.Duration;
  *               hours the currency market is closed
  */
 @ConfigurationProperties(prefix = "mtg-wallet.exchange-rate")
-public record ExchangeRateProperties(@DefaultValue("") String appId, @DefaultValue("3h") Duration maxAge) {
+public record ExchangeRateProperties(String appId, @DefaultValue("3h") Duration maxAge) {
     @Override
     public String toString() {
         return "ExchangeRateProperties[maxAge=" + maxAge + "]"; // never the App ID
