@@ -11,6 +11,7 @@ import com.mtg.mtgwalletbe.exception.MtgWalletGenericException;
 import com.mtg.mtgwalletbe.exception.enums.GenericExceptionMessages;
 import com.mtg.mtgwalletbe.mapper.AccountServiceMapper;
 import com.mtg.mtgwalletbe.repository.AccountRepository;
+import com.mtg.mtgwalletbe.repository.CurrencyTotal;
 import com.mtg.mtgwalletbe.service.dto.AccountDto;
 import com.mtg.mtgwalletbe.service.dto.WalletUserBasicDto;
 import org.junit.jupiter.api.BeforeEach;
@@ -25,6 +26,7 @@ import org.mockito.quality.Strictness;
 
 import java.math.BigDecimal;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 
 import static com.mtg.mtgwalletbe.service.DomainLimits.MAX_ACCOUNTS;
@@ -167,9 +169,9 @@ class AccountServiceImplTest {
     }
 
     @Test
-    void totalBalance_isSummedByTheDatabase_forActiveAccountsOfCurrentUser() {
-        when(repository.sumBalanceByUserIdAndStatusAndCurrency(CURRENT_USER, Status.ACTIVE, Currency.USD)).thenReturn(new BigDecimal("42"));
+    void totalBalances_areSummedByTheDatabase_forActiveAccountsOfCurrentUser() {
+        when(repository.sumBalancesByCurrency(CURRENT_USER, Status.ACTIVE)).thenReturn(List.of(new CurrencyTotal(Currency.USD, new BigDecimal("42"))));
 
-        assertThat(service.getTotalBalanceByCurrentUserAndCurrency(Currency.USD)).isEqualByComparingTo("42");
+        assertThat(service.getTotalBalancesByCurrentUser()).containsExactly(Map.entry(Currency.USD, new BigDecimal("42")));
     }
 }

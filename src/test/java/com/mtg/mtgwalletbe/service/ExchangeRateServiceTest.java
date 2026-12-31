@@ -1,0 +1,231 @@
+package com.mtg.mtgwalletbe.service;
+
+import com.mtg.mtgwalletbe.config.ExchangeRateProperties;
+import com.mtg.mtgwalletbe.entity.ExchangeRate;
+import com.mtg.mtgwalletbe.enums.Currency;
+import com.mtg.mtgwalletbe.repository.ExchangeRateRepository;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.Mock;
+import org.mockito.junit.jupiter.MockitoExtension;
+import org.mockito.junit.jupiter.MockitoSettings;
+import org.mockito.quality.Strictness;
+
+import java.math.BigDecimal;
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.ZoneId;
+import java.time.ZoneOffset;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+@ExtendWith(MockitoExtension.class)
+@MockitoSettings(strictness = Strictness.LENIENT) // the shared repository and client setup isn't used by every test
+class ExchangeRateServiceTest {
+    private static final Instant TUESDAY_NOON = Instant.parse("2026-11-10T12:00:00Z");
+
+    @Mock private ExchangeRateRepository repository;
+    @Mock private ExchangeRateClient client;
+
+    private final List<ExchangeRate> table = new ArrayList<>();
+    private Instant now = TUESDAY_NOON;
+    private ExchangeRateService service;
+
+    @BeforeEach
+    void setUp() {
+        when(client.isConfigured()).thenReturn(true);
+        when(repository.findAll()).thenAnswer(call -> new ArrayList<>(table));
+        when(repository.saveAll(any())).thenAnswer(call -> {
+            Iterable<ExchangeRate> rows = call.getArgument(0);
+            rows.forEach(row -> {
+                table.removeIf(old -> old.getCurrency() == row.getCurrency());
+                table.add(row);
+            });
+            return null;
+        });
+        service = service(Duration.ofHours(3));
+    }
+
+    private ExchangeRateService service(Duration maxAge) {
+        Clock clock = new Clock() {
+            @Override
+            public ZoneId getZone() {
+                return ZoneOffset.UTC;
+            }
+
+            @Override
+            public Clock withZone(ZoneId zone) {
+                return this;
+            }
+
+            @Override
+            public Instant instant() {
+                return now;
+            }
+        };
+        return new ExchangeRateService(repository, client, new ExchangeRateProperties("made-up", maxAge), clock);
+    }
+
+    private void saved(Instant publishedAt, Instant fetchedAt) {
+        table.clear();
+        Arrays.stream(Currency.values()).forEach(currency -> table.add(ExchangeRate.builder().currency(currency)
+                .perUsd(BigDecimal.TWO).publishedAt(publishedAt).fetchedAt(fetchedAt).build()));
+    }
+
+    private void published(Instant publishedAt) {
+        when(client.fetchLatest()).thenReturn(new ExchangeRateClient.PublishedRates(
+                Map.of(Currency.USD, BigDecimal.ONE, Currency.TRY, new BigDecimal("40"), Currency.EUR, new BigDecimal("0.8")), publishedAt));
+    }
+
+    @Test
+    void freshRates_areReadFromTheDatabase_withoutAskingTheSource() {
+        saved(now.minus(Duration.ofHours(2)), now.minus(Duration.ofHours(2)));
+
+        ExchangeRates rates = service.getLatest().orElseThrow();
+
+        assertThat(rates.outdated()).isFalse();
+        assertThat(rates.publishedAt()).isEqualTo(now.minus(Duration.ofHours(2)));
+        verify(client, never()).fetchLatest();
+    }
+
+    @Test
+    void outdatedRates_areRefreshedFirst() {
+        saved(now.minus(Duration.ofHours(4)), now.minus(Duration.ofHours(4)));
+        published(now);
+
+        ExchangeRates rates = service.getLatest().orElseThrow();
+
+        assertThat(rates.outdated()).isFalse();
+        assertThat(rates.perUsd().get(Currency.TRY)).isEqualByComparingTo("40");
+        assertThat(table).hasSize(3).allSatisfy(row -> assertThat(row.getFetchedAt()).isEqualTo(now));
+    }
+
+    @Test
+    void sourceDown_keepsTheOldRates_markedOutdated_andWaitsBeforeTryingAgain() {
+        saved(now.minus(Duration.ofHours(4)), now.minus(Duration.ofHours(4)));
+        when(client.fetchLatest()).thenThrow(new IllegalStateException("down"));
+
+        assertThat(service.getLatest().orElseThrow().outdated()).isTrue();
+        assertThat(service.getLatest().orElseThrow().outdated()).isTrue();
+        verify(client, times(1)).fetchLatest();
+
+        now = now.plus(ExchangeRateService.RETRY_AFTER_FAILURE);
+        service.getLatest();
+        verify(client, times(2)).fetchLatest();
+    }
+
+    @Test
+    void neverFetched_andSourceDown_isEmpty() {
+        when(client.fetchLatest()).thenThrow(new IllegalStateException("down"));
+
+        assertThat(service.getLatest()).isEmpty();
+    }
+
+    // A source stuck on old rates must not cost one request per Home load
+    @Test
+    void sourceStuckOnOldRates_isAskedOncePerInterval() {
+        published(now.minus(Duration.ofHours(10)));
+
+        assertThat(service.getLatest().orElseThrow().outdated()).isTrue();
+        service.getLatest();
+        service.refreshHourly();
+
+        verify(client, times(1)).fetchLatest();
+    }
+
+    @Test
+    void hourlyRun_isAlwaysDue_andAMonthStaysWithinTheFreePlan() {
+        saved(now, now);
+        published(now);
+
+        now = now.plus(Duration.ofHours(1));
+        service.refreshHourly();
+
+        verify(client).fetchLatest();
+        assertThat(Duration.ofDays(31).dividedBy(ExchangeRateService.REFRESH_INTERVAL)).isLessThan(1000);
+    }
+
+    @Test
+    void maxAge_isTheConfiguredValue() {
+        saved(now.minus(Duration.ofHours(4)), now);
+
+        assertThat(service.getLatest().orElseThrow().outdated()).isTrue();
+        assertThat(service(Duration.ofHours(6)).getLatest().orElseThrow().outdated()).isFalse();
+    }
+
+    @Test
+    void exactlyMaxAge_isNotOutdated() {
+        saved(now.minus(Duration.ofHours(3)), now);
+        assertThat(service.getLatest().orElseThrow().outdated()).isFalse();
+
+        saved(now.minus(Duration.ofHours(3)).minusSeconds(1), now);
+        assertThat(service.getLatest().orElseThrow().outdated()).isTrue();
+    }
+
+    // The market closes Friday 22:00 UTC: Friday's last rates stay current all weekend
+    @Test
+    void weekend_doesNotOutdateFridaysLastRates_butOlderOnesStayOutdated() {
+        now = Instant.parse("2026-11-15T12:00:00Z"); // Sunday
+        saved(Instant.parse("2026-11-13T21:00:00Z"), now);
+        assertThat(service.getLatest().orElseThrow().outdated()).isFalse();
+
+        saved(Instant.parse("2026-11-13T12:00:00Z"), now);
+        assertThat(service.getLatest().orElseThrow().outdated()).isTrue();
+    }
+
+    @Test
+    void aCurrencyWithoutARow_makesARefreshDue() {
+        saved(now, now);
+        table.removeIf(row -> row.getCurrency() == Currency.EUR);
+        published(now);
+
+        service.refreshHourly();
+
+        assertThat(table).extracting(ExchangeRate::getCurrency).containsExactlyInAnyOrder(Currency.values());
+    }
+
+    @Test
+    void withoutAnAppId_nothingIsFetched() {
+        when(client.isConfigured()).thenReturn(false);
+
+        service.refreshAtStartup();
+        service.refreshHourly();
+
+        assertThat(service.getLatest()).isEmpty();
+        verify(client, never()).fetchLatest();
+    }
+
+    @Test
+    void whileOneRefreshRuns_othersAnswerWithTheSavedRates() throws Exception {
+        saved(now.minus(Duration.ofHours(4)), now.minus(Duration.ofHours(4)));
+        CountDownLatch fetching = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        when(client.fetchLatest()).thenAnswer(call -> {
+            fetching.countDown();
+            assertThat(release.await(10, TimeUnit.SECONDS)).isTrue();
+            throw new IllegalStateException("down");
+        });
+        CompletableFuture<Void> refresh = CompletableFuture.runAsync(service::refreshHourly);
+        assertThat(fetching.await(10, TimeUnit.SECONDS)).isTrue();
+
+        assertThat(service.getLatest().orElseThrow().outdated()).isTrue();
+
+        release.countDown();
+        refresh.get(10, TimeUnit.SECONDS);
+        verify(client, times(1)).fetchLatest();
+    }
+}

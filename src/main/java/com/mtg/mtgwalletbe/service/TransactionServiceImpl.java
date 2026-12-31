@@ -15,6 +15,7 @@ import com.mtg.mtgwalletbe.enums.TransactionType;
 import com.mtg.mtgwalletbe.exception.MtgWalletGenericException;
 import com.mtg.mtgwalletbe.exception.enums.GenericExceptionMessages;
 import com.mtg.mtgwalletbe.mapper.TransactionServiceMapper;
+import com.mtg.mtgwalletbe.repository.CurrencyTotal;
 import com.mtg.mtgwalletbe.repository.TransactionRepository;
 import com.mtg.mtgwalletbe.repository.WalletUserRepository;
 import com.mtg.mtgwalletbe.service.dto.*;
@@ -31,6 +32,7 @@ import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 
@@ -168,11 +170,11 @@ public class TransactionServiceImpl implements TransactionService {
 
     @Override
     @Transactional(readOnly = true)
-    public BigDecimal getProfitLossByCurrentUserAndDateIntervalAndCurrency(LocalDateTime startDate, LocalDateTime endDate, Currency currency) {
-        if (startDate == null || endDate == null || currency == null) {
-            throw new IllegalArgumentException("startDate, endDate and currency are required");
+    public Map<Currency, BigDecimal> getProfitLossByCurrentUserAndDateInterval(LocalDateTime startDate, LocalDateTime endDate) {
+        if (startDate == null || endDate == null) {
+            throw new IllegalArgumentException("startDate and endDate are required");
         }
-        return repository.getProfitLossByUserIdAndDateIntervalAndCurrency(userService.getCurrentUserId(), startDate, endDate, currency, TransactionType.EXPENSE, List.of(TransactionType.EXPENSE, TransactionType.INCOME)).orElse(BigDecimal.ZERO);
+        return CurrencyTotal.toMap(repository.sumProfitLossByCurrency(userService.getCurrentUserId(), startDate, endDate, TransactionType.EXPENSE, List.of(TransactionType.EXPENSE, TransactionType.INCOME)));
     }
 
     @Override

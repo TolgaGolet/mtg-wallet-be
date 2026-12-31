@@ -13,4 +13,5 @@ public class GetNetValueResponse {
     private BigDecimal netValue;
     private BigDecimal profitLoss;
     private BigDecimal profitLossPercentage;
+    private CurrencyConversionResponse conversion; // null when every amount already is in the picked currency
 }

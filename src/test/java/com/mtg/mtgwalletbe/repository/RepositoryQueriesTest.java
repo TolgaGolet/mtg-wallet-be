@@ -15,6 +15,7 @@ import org.springframework.transaction.annotation.Transactional;
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import java.util.List;
+import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -89,15 +90,18 @@ class RepositoryQueriesTest {
     }
 
     @Test
-    void sumBalance_onlyActiveAccountsOfTheUserInTheCurrency() {
+    void sumBalances_perCurrency_onlyActiveAccountsOfTheUser() {
         account(alice, "Cash", "100.50", Currency.TRY, Status.ACTIVE);
         account(alice, "Bank", "20", Currency.TRY, Status.ACTIVE);
         account(alice, "Old", "1000", Currency.TRY, Status.DELETED);
         account(alice, "Dollars", "7", Currency.USD, Status.ACTIVE);
         account(bob, "Cash", "999", Currency.TRY, Status.ACTIVE);
 
-        assertThat(accountRepository.sumBalanceByUserIdAndStatusAndCurrency(alice.getId(), Status.ACTIVE, Currency.TRY)).isEqualByComparingTo("120.50");
-        assertThat(accountRepository.sumBalanceByUserIdAndStatusAndCurrency(alice.getId(), Status.ACTIVE, Currency.EUR)).isEqualByComparingTo("0");
+        Map<Currency, BigDecimal> totals = CurrencyTotal.toMap(accountRepository.sumBalancesByCurrency(alice.getId(), Status.ACTIVE));
+
+        assertThat(totals).containsOnlyKeys(Currency.TRY, Currency.USD);
+        assertThat(totals.get(Currency.TRY)).isEqualByComparingTo("120.50");
+        assertThat(totals.get(Currency.USD)).isEqualByComparingTo("7");
     }
 
     @Test
@@ -123,7 +127,7 @@ class RepositoryQueriesTest {
     }
 
     @Test
-    void profitLoss_isIncomeMinusExpense_inRangeAndCurrency_ignoringTransfers() {
+    void profitLoss_isIncomeMinusExpense_perCurrency_inRange_ignoringTransfers() {
         Account lira = account(alice, "Cash", "0", Currency.TRY, Status.ACTIVE);
         Account dollars = account(alice, "Dollars", "0", Currency.USD, Status.ACTIVE);
         Payee payee = payee(alice, "Shop", category(alice, "Shop", TransactionType.EXPENSE), Status.ACTIVE);
@@ -134,12 +138,12 @@ class RepositoryQueriesTest {
         transaction(alice, TransactionType.EXPENSE, dollars, payee, "9", day);
         transaction(alice, TransactionType.EXPENSE, lira, payee, "1000", day.minusMonths(2));
 
-        BigDecimal result = transactionRepository.getProfitLossByUserIdAndDateIntervalAndCurrency(alice.getId(),
-                        day.minusDays(1), day.plusDays(1), Currency.TRY, TransactionType.EXPENSE,
-                        List.of(TransactionType.EXPENSE, TransactionType.INCOME))
-                .orElseThrow();
+        Map<Currency, BigDecimal> totals = CurrencyTotal.toMap(transactionRepository.sumProfitLossByCurrency(alice.getId(),
+                day.minusDays(1), day.plusDays(1), TransactionType.EXPENSE, List.of(TransactionType.EXPENSE, TransactionType.INCOME)));
 
-        assertThat(result).isEqualByComparingTo("380");
+        assertThat(totals).containsOnlyKeys(Currency.TRY, Currency.USD);
+        assertThat(totals.get(Currency.TRY)).isEqualByComparingTo("380");
+        assertThat(totals.get(Currency.USD)).isEqualByComparingTo("-9");
     }
 
     @Test

@@ -12,6 +12,7 @@ import org.springframework.data.domain.Pageable;
 
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
+import java.util.Map;
 
 public interface TransactionService {
     TransactionDto create(TransactionCreateRequest transactionCreateRequest) throws MtgWalletGenericException;
@@ -22,7 +23,8 @@ public interface TransactionService {
 
     void delete(Long id) throws MtgWalletGenericException;
 
-    BigDecimal getProfitLossByCurrentUserAndDateIntervalAndCurrency(LocalDateTime startDate, LocalDateTime endDate, Currency currency);
+    /** The current user's income minus expenses per account currency; a currency without any is absent. */
+    Map<Currency, BigDecimal> getProfitLossByCurrentUserAndDateInterval(LocalDateTime startDate, LocalDateTime endDate);
 
     TransactionCreateScreenEnumResponse getTransactionCreateScreenEnums();
 }
