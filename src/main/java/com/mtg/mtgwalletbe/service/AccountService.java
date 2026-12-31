@@ -12,6 +12,7 @@ import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 
 import java.math.BigDecimal;
+import java.util.Map;
 
 public interface AccountService {
     AccountDto create(AccountCreateRequest accountDto) throws MtgWalletGenericException;
@@ -32,5 +33,6 @@ public interface AccountService {
 
     void delete(Long id) throws MtgWalletGenericException;
 
-    BigDecimal getTotalBalanceByCurrentUserAndCurrency(Currency currency);
+    /** The current user's active balances summed per currency; a currency without accounts is absent. */
+    Map<Currency, BigDecimal> getTotalBalancesByCurrentUser();
 }

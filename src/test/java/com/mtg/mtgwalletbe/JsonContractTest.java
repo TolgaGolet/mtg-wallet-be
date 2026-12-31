@@ -2,8 +2,11 @@ package com.mtg.mtgwalletbe;
 
 import com.mtg.mtgwalletbe.api.response.AccountResponse;
 import com.mtg.mtgwalletbe.api.response.CategoryResponse;
+import com.mtg.mtgwalletbe.api.response.CurrencyConversionResponse;
+import com.mtg.mtgwalletbe.api.response.GetNetValueResponse;
 import com.mtg.mtgwalletbe.api.response.TransactionCreateScreenEnumResponse;
 import com.mtg.mtgwalletbe.api.response.TransactionListResponse;
+import com.mtg.mtgwalletbe.enums.Currency;
 import com.mtg.mtgwalletbe.enums.TransactionType;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -29,6 +32,7 @@ import org.springframework.web.servlet.mvc.method.annotation.RequestMappingHandl
 
 import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
+import java.time.Instant;
 import java.time.LocalDateTime;
 import java.util.List;
 
@@ -110,6 +114,19 @@ class JsonContractTest {
                 .contains("\"type\":{\"value\":\"EXP\",\"label\":\"Expense\"}")
                 .contains("\"dateTime\":\"2026-11-13T10:30:00\"")
                 .contains("\"amount\":12.50");
+    }
+
+    @Test
+    void netValue_carriesTheRatesUsed_withAUtcTime() throws Exception {
+        CurrencyConversionResponse conversion = new CurrencyConversionResponse(true, false, Instant.parse("2026-11-10T09:00:00Z"),
+                List.of(new CurrencyConversionResponse.UsedRate(Currency.USD, new BigDecimal("40.5"))));
+
+        String json = toJson(new GetNetValueResponse(new BigDecimal("10.00"), BigDecimal.ZERO, BigDecimal.ZERO, conversion));
+
+        assertThat(json)
+                .contains("\"netValue\":10.00")
+                .contains("\"conversion\":{\"available\":true,\"outdated\":false,\"publishedAt\":\"2026-11-10T09:00:00Z\"")
+                .contains("\"rates\":[{\"currency\":{\"value\":\"USD\",\"label\":\"US Dollar\"},\"rate\":40.5}]");
     }
 
     // Dropdown data is a plain list (frontend reads response.data.categoryList directly), not a Spring Page

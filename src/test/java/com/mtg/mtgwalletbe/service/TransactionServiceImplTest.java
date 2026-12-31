@@ -9,6 +9,7 @@ import com.mtg.mtgwalletbe.entity.WalletUser;
 import com.mtg.mtgwalletbe.enums.Currency;
 import com.mtg.mtgwalletbe.enums.TransactionType;
 import com.mtg.mtgwalletbe.mapper.TransactionServiceMapper;
+import com.mtg.mtgwalletbe.repository.CurrencyTotal;
 import com.mtg.mtgwalletbe.repository.TransactionRepository;
 import com.mtg.mtgwalletbe.service.dto.AccountDto;
 import com.mtg.mtgwalletbe.service.dto.PayeeDto;
@@ -426,33 +427,21 @@ class TransactionServiceImplTest {
     void profitLoss_missingArguments_areRejected() {
         LocalDateTime now = LocalDateTime.now();
 
-        assertThatThrownBy(() -> service.getProfitLossByCurrentUserAndDateIntervalAndCurrency(null, now, Currency.TRY))
+        assertThatThrownBy(() -> service.getProfitLossByCurrentUserAndDateInterval(null, now))
                 .isInstanceOf(IllegalArgumentException.class);
-        assertThatThrownBy(() -> service.getProfitLossByCurrentUserAndDateIntervalAndCurrency(now, null, Currency.TRY))
+        assertThatThrownBy(() -> service.getProfitLossByCurrentUserAndDateInterval(now, null))
                 .isInstanceOf(IllegalArgumentException.class);
-        assertThatThrownBy(() -> service.getProfitLossByCurrentUserAndDateIntervalAndCurrency(now, now, null))
-                .isInstanceOf(IllegalArgumentException.class);
-    }
-
-    @Test
-    void profitLoss_withoutTransactions_isZero_notNull() {
-        LocalDateTime start = LocalDateTime.of(2026, 1, 1, 0, 0);
-        LocalDateTime end = LocalDateTime.of(2026, 2, 1, 0, 0);
-        when(repository.getProfitLossByUserIdAndDateIntervalAndCurrency(eq(1L), eq(start), eq(end), eq(Currency.TRY), any(), any()))
-                .thenReturn(Optional.empty());
-
-        assertThat(service.getProfitLossByCurrentUserAndDateIntervalAndCurrency(start, end, Currency.TRY)).isEqualByComparingTo("0");
     }
 
     @Test
     void profitLoss_countsExpenseAsTheNegativeType_andExcludesTransfers() {
         LocalDateTime start = LocalDateTime.of(2026, 1, 1, 0, 0);
         LocalDateTime end = LocalDateTime.of(2026, 2, 1, 0, 0);
-        when(repository.getProfitLossByUserIdAndDateIntervalAndCurrency(anyLong(), any(), any(), any(), any(), any()))
-                .thenReturn(Optional.of(new BigDecimal("-12.50")));
+        when(repository.sumProfitLossByCurrency(anyLong(), any(), any(), any(), any()))
+                .thenReturn(List.of(new CurrencyTotal(Currency.TRY, new BigDecimal("-12.50"))));
 
-        assertThat(service.getProfitLossByCurrentUserAndDateIntervalAndCurrency(start, end, Currency.TRY)).isEqualByComparingTo("-12.50");
-        verify(repository).getProfitLossByUserIdAndDateIntervalAndCurrency(1L, start, end, Currency.TRY,
+        assertThat(service.getProfitLossByCurrentUserAndDateInterval(start, end)).containsExactly(Map.entry(Currency.TRY, new BigDecimal("-12.50")));
+        verify(repository).sumProfitLossByCurrency(1L, start, end,
                 TransactionType.EXPENSE, List.of(TransactionType.EXPENSE, TransactionType.INCOME));
     }
 

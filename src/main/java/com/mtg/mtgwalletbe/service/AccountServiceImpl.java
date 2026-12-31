@@ -12,6 +12,7 @@ import com.mtg.mtgwalletbe.exception.MtgWalletGenericException;
 import com.mtg.mtgwalletbe.exception.enums.GenericExceptionMessages;
 import com.mtg.mtgwalletbe.mapper.AccountServiceMapper;
 import com.mtg.mtgwalletbe.repository.AccountRepository;
+import com.mtg.mtgwalletbe.repository.CurrencyTotal;
 import com.mtg.mtgwalletbe.service.dto.AccountDto;
 import com.mtg.mtgwalletbe.service.dto.WalletUserBasicDto;
 import com.mtg.mtgwalletbe.specification.AccountSpecification;
@@ -24,6 +25,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 
@@ -101,8 +103,8 @@ public class AccountServiceImpl implements AccountService {
 
     @Override
     @Transactional(readOnly = true)
-    public BigDecimal getTotalBalanceByCurrentUserAndCurrency(Currency currency) {
-        return repository.sumBalanceByUserIdAndStatusAndCurrency(userService.getCurrentUserId(), Status.ACTIVE, currency);
+    public Map<Currency, BigDecimal> getTotalBalancesByCurrentUser() {
+        return CurrencyTotal.toMap(repository.sumBalancesByCurrency(userService.getCurrentUserId(), Status.ACTIVE));
     }
 
     /**

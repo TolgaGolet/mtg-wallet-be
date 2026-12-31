@@ -12,6 +12,7 @@ track of your daily transactions, account balances, and much more in the future.
 - **Transaction Tracking**: Record, categorize and view transaction history
 - **Account Balances**: Keep track of your accounts' balances easily
 - **Profits and Losses**: Calculate your profits and losses by different intervals
+- **Currency Conversion**: See the total of all accounts in one currency, with hourly exchange rates
 - **Account Security**: Secure account system with Spring Security JWT
 - **Email Verification**: Email verifications while registering and account recovery processes
 - **Two-Factor Authentication (2FA)**: Secure login system with a TOTP
@@ -45,7 +46,8 @@ Live demo at: https://mtgwallet.onrender.com
 Tracked properties files only hold `${ENV}` placeholders. For local runs:
 
 1. Copy `.env.properties.example` to `.env.properties` (gitignored) and fill in the values: `ACTIVE_PROFILE`
-   (`test` for local development), database, JWT, Mailjet and frontend URL settings.
+   (`test` for local development), database, JWT, Mailjet and frontend URL settings. `OPEN_EXCHANGE_RATES_APP_ID` is a
+   free App ID from [Open Exchange Rates](https://openexchangerates.org); without it the app runs, but converts nothing.
 2. In production, set the same values as environment variables (the `prod` profile reads `PROD_*` variables).
 
 ### Run and test
