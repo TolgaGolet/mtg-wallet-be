@@ -14,7 +14,6 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.mockito.junit.jupiter.MockitoSettings;
 import org.mockito.quality.Strictness;
-import org.springframework.web.client.ResourceAccessException;
 
 import java.math.BigDecimal;
 import java.time.Clock;
@@ -112,30 +111,40 @@ class ExchangeRateServiceTest {
     @Test
     void sourceDown_keepsTheOldRates_markedOutdated_andWaitsBeforeTryingAgain() {
         saved(now.minus(Duration.ofHours(4)), now.minus(Duration.ofHours(4)));
-        when(client.fetchLatest()).thenThrow(new ResourceAccessException("down"));
+        when(client.fetchLatest()).thenThrow(new IllegalStateException("down"));
 
         assertThat(service.getLatest().orElseThrow().outdated()).isTrue();
         assertThat(service.getLatest().orElseThrow().outdated()).isTrue();
         verify(client, times(1)).fetchLatest();
 
-        now = now.plus(ExchangeRateService.RETRY_AFTER_NO_ANSWER);
+        now = now.plus(ExchangeRateService.RETRY_AFTER_FAILURE);
         service.getLatest();
         verify(client, times(2)).fetchLatest();
     }
 
-    // An answer has cost a request, so an unusable one (or a failing save) isn't asked for again before the next hour
+    // A failed request may count toward the monthly limit, so a source that keeps failing gets two per hour at most
     @Test
-    void unusableAnswer_isNotAskedForAgain_beforeTheNextPublication() {
-        when(client.fetchLatest()).thenThrow(new IllegalStateException("unusable"));
+    void aSourceThatKeepsFailing_isAskedTwicePerHour() {
+        when(client.fetchLatest()).thenThrow(new IllegalStateException("down"));
 
-        now = TUESDAY_NOON.plus(Duration.ofMinutes(5));
-        service.refreshHourly();
-        now = TUESDAY_NOON.plus(Duration.ofMinutes(50));
-        service.getLatest();
-        verify(client, times(1)).fetchLatest();
+        for (now = Instant.parse("2026-11-10T12:05:00Z"); now.isBefore(Instant.parse("2026-11-10T15:03:00Z")); now = now.plus(Duration.ofMinutes(1))) {
+            service.getLatest();
+        }
 
-        now = TUESDAY_NOON.plus(Duration.ofMinutes(65));
+        verify(client, times(6)).fetchLatest();
+    }
+
+    // The early retry must not hold up the next hourly run
+    @Test
+    void aFailureLateInTheHour_doesNotSkipTheNextHourlyRun() {
+        saved(now.minus(Duration.ofHours(1)), now.minus(Duration.ofHours(1)));
+        when(client.fetchLatest()).thenThrow(new IllegalStateException("down"));
+
+        now = Instant.parse("2026-11-10T12:55:00Z");
+        service.refreshAtStartup();
+        now = Instant.parse("2026-11-10T13:05:00Z");
         service.refreshHourly();
+
         verify(client, times(2)).fetchLatest();
     }
 
@@ -197,6 +206,19 @@ class ExchangeRateServiceTest {
         now = Instant.parse("2026-11-15T22:05:00Z");
         service.refreshHourly();
         verify(client, times(2)).fetchLatest();
+    }
+
+    // Fetched just after the close, but before the source published the closing rates
+    @Test
+    void aFetchBetweenTheCloseAndTheClosingRates_doesNotReplaceThem() {
+        Instant justClosed = Instant.parse("2026-11-13T22:01:00Z");
+        saved(Instant.parse("2026-11-13T21:00:00Z"), justClosed);
+        published(Instant.parse("2026-11-13T22:00:00Z"));
+
+        now = Instant.parse("2026-11-13T22:05:00Z");
+        service.refreshHourly();
+
+        verify(client, times(1)).fetchLatest();
     }
 
     // A server that slept through Friday's close catches up on the weekend, once
