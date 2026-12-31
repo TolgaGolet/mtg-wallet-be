@@ -86,6 +86,16 @@ class ExchangeRateClientTest {
                 .satisfies(e -> assertThat(e.toString()).doesNotContain(APP_ID));
     }
 
+    // A pasted invisible character: Java's HTTP client refuses the header with an error that repeats its value
+    @ParameterizedTest
+    @ValueSource(strings = {"made-up\u200B", "made\nup"})
+    void fetchLatest_refusesAMalformedAppId_withoutLeakingIt(String appId) {
+        ExchangeRateClient malformed = new ExchangeRateClient(properties(appId));
+
+        assertThatThrownBy(malformed::fetchLatest).isInstanceOf(IllegalStateException.class)
+                .satisfies(e -> assertThat(e.toString()).contains("OPEN_EXCHANGE_RATES_APP_ID").doesNotContain("made"));
+    }
+
     @Test
     void isConfigured_needsAnAppId_andPropertiesNeverPrintIt() {
         assertThat(client.isConfigured()).isTrue();

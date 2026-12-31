@@ -17,6 +17,7 @@ import java.time.Instant;
 import java.util.Arrays;
 import java.util.EnumMap;
 import java.util.Map;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
 /**
@@ -29,6 +30,7 @@ public class ExchangeRateClient {
     // Short, because a user's request can wait for the answer
     private static final Duration CONNECT_TIMEOUT = Duration.ofSeconds(3);
     private static final Duration READ_TIMEOUT = Duration.ofSeconds(5);
+    private static final Pattern APP_ID = Pattern.compile("[\\w-]+");
 
     private final RestClient restClient;
     private final String appId;
@@ -46,7 +48,7 @@ public class ExchangeRateClient {
     }
 
     ExchangeRateClient(ExchangeRateProperties properties, RestClient.Builder restClientBuilder) {
-        this.appId = properties.appId();
+        this.appId = properties.appId().trim();
         this.restClient = restClientBuilder.build();
     }
 
@@ -59,11 +61,15 @@ public class ExchangeRateClient {
      *                          rate for every {@link Currency} (a partial set is never returned)
      */
     public PublishedRates fetchLatest() {
+        // The HTTP client's own error for such a value repeats the whole header, and errors are logged
+        if (!APP_ID.matcher(appId).matches()) {
+            throw new IllegalStateException("OPEN_EXCHANGE_RATES_APP_ID has a character that no App ID has");
+        }
         String symbols = Arrays.stream(Currency.values()).map(Currency::getValue).collect(Collectors.joining(","));
         LatestResponse response = restClient.get()
                 .uri(LATEST_URL, symbols)
                 // In the header, not the URL: URLs end up in error messages and logs
-                .header(HttpHeaders.AUTHORIZATION, "Token " + appId.trim())
+                .header(HttpHeaders.AUTHORIZATION, "Token " + appId)
                 .retrieve()
                 .body(LatestResponse.class);
         if (response == null || response.timestamp() == null || response.rates() == null || !Currency.USD.getValue().equals(response.base())) {

@@ -65,9 +65,9 @@ class HomeNetValueIntegrationTest {
         account(user, "Bank", "100", Currency.TRY);
         account(user, "Euros", "2", Currency.EUR);
         Instant publishedAt = Instant.now().truncatedTo(ChronoUnit.SECONDS);
-        when(client.isConfigured()).thenReturn(true);
         when(client.fetchLatest()).thenReturn(new ExchangeRateClient.PublishedRates(
                 Map.of(Currency.USD, BigDecimal.ONE, Currency.TRY, new BigDecimal("40"), Currency.EUR, new BigDecimal("0.8")), publishedAt));
+        when(client.isConfigured()).thenReturn(true); // last: the refresh at startup may still be running, and would use a half-set mock
 
         mvc.perform(get("/home/net-value").param("currencyValue", "TRY").param("intervalValue", "D").header(HttpHeaders.AUTHORIZATION, "Bearer " + token))
                 .andExpect(status().isOk())

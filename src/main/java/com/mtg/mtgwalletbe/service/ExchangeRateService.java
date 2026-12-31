@@ -4,6 +4,7 @@ import com.mtg.mtgwalletbe.config.ExchangeRateProperties;
 import com.mtg.mtgwalletbe.entity.ExchangeRate;
 import com.mtg.mtgwalletbe.enums.Currency;
 import com.mtg.mtgwalletbe.repository.ExchangeRateRepository;
+import com.mtg.mtgwalletbe.repository.ExchangeRateRepository.SavedRate;
 import com.mtg.mtgwalletbe.util.ForexMarket;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -22,6 +23,7 @@ import java.util.EnumMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Function;
 import java.util.stream.Collectors;
@@ -37,6 +39,8 @@ public class ExchangeRateService {
     // Just under an hour, so the hourly run is always due; the source's free plan allows 1,000 requests a month
     static final Duration REFRESH_INTERVAL = Duration.ofMinutes(55);
     static final Duration RETRY_AFTER_FAILURE = Duration.ofMinutes(15);
+    // How long a request waits for a refresh that another thread runs, e.g. the one at startup after the server slept
+    private static final Duration WAIT_FOR_RUNNING_REFRESH = Duration.ofSeconds(3);
 
     private final ExchangeRateRepository repository;
     private final ExchangeRateClient client;
@@ -67,7 +71,8 @@ public class ExchangeRateService {
         if (saved.isPresent() && !saved.get().outdated()) {
             return saved;
         }
-        return refreshIfDue() ? load() : saved;
+        refreshIfDue(WAIT_FOR_RUNNING_REFRESH);
+        return load(); // read again in any case: another thread may just have saved new rates
     }
 
     @Async
@@ -76,38 +81,45 @@ public class ExchangeRateService {
         if (!client.isConfigured()) {
             log.warn("OPEN_EXCHANGE_RATES_APP_ID is not set: exchange rates are not fetched");
         }
-        refreshIfDue();
+        refreshIfDue(Duration.ZERO);
     }
 
     // The source publishes a minute or two past each hour
     @Scheduled(cron = "0 5 * * * *")
     public void refreshHourly() {
-        refreshIfDue();
+        refreshIfDue(Duration.ZERO);
     }
 
-    /** @return true when new rates were saved. One refresh at a time; other callers don't wait for it. */
-    boolean refreshIfDue() {
-        if (!client.isConfigured() || !refreshing.tryLock()) {
-            return false;
+    /** One refresh at a time: a caller that finds one running waits for it up to {@code maxWait}. */
+    private void refreshIfDue(Duration maxWait) {
+        if (!client.isConfigured() || !lock(maxWait)) {
+            return;
         }
         Instant now = clock.instant();
         try {
             if (now.isBefore(retryAt)) {
-                return false;
+                return;
             }
             List<ExchangeRate> saved = repository.findAll();
             if (saved.size() == Currency.values().length
                     && saved.stream().allMatch(rate -> rate.getFetchedAt().plus(REFRESH_INTERVAL).isAfter(now))) {
-                return false;
+                return;
             }
             save(saved, client.fetchLatest(), now);
-            return true;
         } catch (RuntimeException e) {
             retryAt = now.plus(RETRY_AFTER_FAILURE);
             log.error("Could not refresh the exchange rates, keeping the saved ones: {}", e.toString());
-            return false;
         } finally {
             refreshing.unlock();
+        }
+    }
+
+    private boolean lock(Duration maxWait) {
+        try {
+            return refreshing.tryLock(maxWait.toMillis(), TimeUnit.MILLISECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return false;
         }
     }
 
@@ -123,13 +135,13 @@ public class ExchangeRateService {
     }
 
     private Optional<ExchangeRates> load() {
-        List<ExchangeRate> rows = repository.findAll();
+        List<SavedRate> rows = repository.findSavedRates();
         if (rows.isEmpty()) {
             return Optional.empty();
         }
         Map<Currency, BigDecimal> perUsd = new EnumMap<>(Currency.class);
-        rows.forEach(row -> perUsd.put(row.getCurrency(), row.getPerUsd()));
-        Instant publishedAt = rows.stream().map(ExchangeRate::getPublishedAt).min(Comparator.naturalOrder()).orElseThrow();
+        rows.forEach(row -> perUsd.put(row.currency(), row.perUsd()));
+        Instant publishedAt = rows.stream().map(SavedRate::publishedAt).min(Comparator.naturalOrder()).orElseThrow();
         boolean outdated = ForexMarket.openTimeBetween(publishedAt, clock.instant()).compareTo(maxAge) > 0;
         return Optional.of(new ExchangeRates(perUsd, publishedAt, outdated));
     }

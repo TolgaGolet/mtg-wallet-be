@@ -4,6 +4,7 @@ import com.mtg.mtgwalletbe.config.ExchangeRateProperties;
 import com.mtg.mtgwalletbe.entity.ExchangeRate;
 import com.mtg.mtgwalletbe.enums.Currency;
 import com.mtg.mtgwalletbe.repository.ExchangeRateRepository;
+import com.mtg.mtgwalletbe.repository.ExchangeRateRepository.SavedRate;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -22,8 +23,9 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -36,12 +38,14 @@ import static org.mockito.Mockito.when;
 @ExtendWith(MockitoExtension.class)
 @MockitoSettings(strictness = Strictness.LENIENT) // the shared repository and client setup isn't used by every test
 class ExchangeRateServiceTest {
+    private static final Map<Currency, BigDecimal> PER_USD =
+            Map.of(Currency.USD, BigDecimal.ONE, Currency.TRY, new BigDecimal("40"), Currency.EUR, new BigDecimal("0.8"));
     private static final Instant TUESDAY_NOON = Instant.parse("2026-11-10T12:00:00Z");
 
     @Mock private ExchangeRateRepository repository;
     @Mock private ExchangeRateClient client;
 
-    private final List<ExchangeRate> table = new ArrayList<>();
+    private final List<ExchangeRate> table = new CopyOnWriteArrayList<>(); // some tests refresh on another thread
     private Instant now = TUESDAY_NOON;
     private ExchangeRateService service;
 
@@ -49,6 +53,8 @@ class ExchangeRateServiceTest {
     void setUp() {
         when(client.isConfigured()).thenReturn(true);
         when(repository.findAll()).thenAnswer(call -> new ArrayList<>(table));
+        when(repository.findSavedRates()).thenAnswer(call -> table.stream()
+                .map(row -> new SavedRate(row.getCurrency(), row.getPerUsd(), row.getPublishedAt())).toList());
         when(repository.saveAll(any())).thenAnswer(call -> {
             Iterable<ExchangeRate> rows = call.getArgument(0);
             rows.forEach(row -> {
@@ -73,7 +79,7 @@ class ExchangeRateServiceTest {
 
     private void published(Instant publishedAt) {
         when(client.fetchLatest()).thenReturn(new ExchangeRateClient.PublishedRates(
-                Map.of(Currency.USD, BigDecimal.ONE, Currency.TRY, new BigDecimal("40"), Currency.EUR, new BigDecimal("0.8")), publishedAt));
+                PER_USD, publishedAt));
     }
 
     @Test
@@ -195,7 +201,7 @@ class ExchangeRateServiceTest {
     }
 
     @Test
-    void whileOneRefreshRuns_othersAnswerWithTheSavedRates() throws Exception {
+    void whileOneRefreshHangs_othersAnswerWithTheSavedRates() throws Exception {
         saved(now.minus(Duration.ofHours(4)), now.minus(Duration.ofHours(4)));
         CountDownLatch fetching = new CountDownLatch(1);
         CountDownLatch release = new CountDownLatch(1);
@@ -212,5 +218,39 @@ class ExchangeRateServiceTest {
         release.countDown();
         refresh.get(10, TimeUnit.SECONDS);
         verify(client, times(1)).fetchLatest();
+    }
+
+    // The request that wakes a sleeping server arrives while the refresh at startup still runs
+    @Test
+    void aRequestDuringARefresh_waitsForItsRates_insteadOfWarning() throws Exception {
+        saved(now.minus(Duration.ofHours(4)), now.minus(Duration.ofHours(4)));
+        CountDownLatch fetching = new CountDownLatch(1);
+        when(client.fetchLatest()).thenAnswer(call -> {
+            fetching.countDown();
+            Thread.sleep(300); // long enough for the request below to find the refresh running
+            return new ExchangeRateClient.PublishedRates(PER_USD, now);
+        });
+        CompletableFuture<Void> refresh = CompletableFuture.runAsync(service::refreshAtStartup);
+        assertThat(fetching.await(10, TimeUnit.SECONDS)).isTrue();
+
+        ExchangeRates rates = service.getLatest().orElseThrow();
+
+        assertThat(rates.outdated()).isFalse();
+        assertThat(rates.perUsd().get(Currency.TRY)).isEqualByComparingTo("40");
+        refresh.get(10, TimeUnit.SECONDS);
+        verify(client, times(1)).fetchLatest();
+    }
+
+    // The other thread's refresh ends between this request's first read and its own refresh
+    @Test
+    void aRefreshThatJustEnded_isSeen_evenWhenNoneIsDueAnymore() {
+        saved(now.minus(Duration.ofHours(4)), now.minus(Duration.ofHours(4)));
+        when(repository.findAll()).thenAnswer(call -> {
+            saved(now, now);
+            return new ArrayList<>(table);
+        });
+
+        assertThat(service.getLatest().orElseThrow().outdated()).isFalse();
+        verify(client, never()).fetchLatest();
     }
 }

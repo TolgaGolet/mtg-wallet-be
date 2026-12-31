@@ -26,9 +26,10 @@ public record ExchangeRates(Map<Currency, BigDecimal> perUsd, Instant publishedA
         return perUsd.get(to).divide(perUsd.get(from), MathContext.DECIMAL64);
     }
 
-    /** The total in {@code to}. Not rounded, so callers round once, at the end. */
+    /** The total in {@code to}. Not rounded, so callers round once, at the end. A zero amount needs no rate. */
     public BigDecimal convertAndSum(Map<Currency, BigDecimal> amounts, Currency to) {
         return amounts.entrySet().stream()
+                .filter(amount -> amount.getValue().signum() != 0)
                 .map(amount -> amount.getKey() == to
                         ? amount.getValue()
                         : amount.getValue().multiply(perUsd.get(to)).divide(perUsd.get(amount.getKey()), MathContext.DECIMAL128))

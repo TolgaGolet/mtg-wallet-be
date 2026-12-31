@@ -199,6 +199,15 @@ class HomeServiceImplTest {
     }
 
     @Test
+    void anEmptyAccountInACurrencyWithoutARate_doesNotBreakTheTotal() {
+        when(exchangeRateService.getLatest()).thenReturn(Optional.of(new ExchangeRates(
+                Map.of(Currency.USD, BigDecimal.ONE, Currency.TRY, new BigDecimal("40")), PUBLISHED_AT, false)));
+        amounts(Map.of(Currency.USD, BigDecimal.TEN, Currency.EUR, new BigDecimal("0.00")), Map.of());
+
+        assertThat(service.getNetValue("TRY", "M").getNetValue()).isEqualByComparingTo("400");
+    }
+
+    @Test
     void onlyThePickedCurrency_needsNoRates_andReportsNoConversion() {
         amounts(Map.of(Currency.TRY, new BigDecimal("200"), Currency.USD, new BigDecimal("0.00")), Map.of(Currency.TRY, BigDecimal.ONE));
 
